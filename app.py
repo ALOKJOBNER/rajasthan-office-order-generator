@@ -867,6 +867,7 @@ PL_DATA_FILE = os.path.join(CURRENT_USER_DATA_DIR, "pl_data.json")
 INC_DATA_FILE = os.path.join(CURRENT_USER_DATA_DIR, "increment_data.json")
 SAN_DATA_FILE = os.path.join(CURRENT_USER_DATA_DIR, "sanchalan_data.json")
 ARREAR_DATA_FILE = os.path.join(CURRENT_USER_DATA_DIR, "arrear_data.json")
+BONUS_ORDER_DATA_FILE = os.path.join(CURRENT_USER_DATA_DIR, "bonus_order_data.json")
 
 MASTER_VENDORS_FILE = "master_vendors.json"
 MASTER_SCHOOLS_FILE = "master_schools.json"
@@ -877,6 +878,7 @@ _MODULE_FILE_MAP = {
     "increment_data.json": "increment_order",
     "sanchalan_data.json": "sanchalan_portal",
     "arrear_data.json": "salary_arrear",
+    "bonus_order_data.json": "bonus_order",
 }
 
 def load_json_data(file_path, default_val=None):
@@ -1615,6 +1617,7 @@ PL_DATA_FILE = os.path.join(CURRENT_USER_DATA_DIR, "pl_data.json")
 INC_DATA_FILE = os.path.join(CURRENT_USER_DATA_DIR, "increment_data.json")
 SAN_DATA_FILE = os.path.join(CURRENT_USER_DATA_DIR, "sanchalan_data.json")
 ARREAR_DATA_FILE = os.path.join(CURRENT_USER_DATA_DIR, "arrear_data.json")
+BONUS_ORDER_DATA_FILE = os.path.join(CURRENT_USER_DATA_DIR, "bonus_order_data.json")
 
 # ============================================================
 # ADMIN VISITOR ANALYTICS
@@ -1791,6 +1794,7 @@ if st.session_state.get("authenticated") and st.session_state.get("logged_userna
         "sanchalan_portal": "Sanchalan Portal",
         "master_data": "Master Data Management",
         "salary_arrear": "Salary Arrear",
+        "bonus_order": "Bonus Order Generator",
     }
     _module_name = _module_names.get(str(active_page), str(active_page))
     if st.session_state.get("last_tracked_module") != _module_name:
@@ -2227,6 +2231,7 @@ st.markdown("""
     div[class*="st-key-module_nav_inc"] button { background:#27ae60 !important; border:2px solid #2ecc71 !important; box-shadow:0 4px 0 #1e8449 !important; color:#fff !important; text-align:left !important; justify-content:flex-start !important; }
     div[class*="st-key-module_nav_sna"] button { background:#8e44ad !important; border:2px solid #9b59b6 !important; box-shadow:0 4px 0 #6c3483 !important; color:#fff !important; text-align:left !important; justify-content:flex-start !important; }
     div[class*="st-key-module_nav_arr"] button { background:#d35400 !important; border:2px solid #e67e22 !important; box-shadow:0 4px 0 #a04000 !important; color:#fff !important; text-align:left !important; justify-content:flex-start !important; }
+    div[class*="st-key-module_nav_bonus"] button { background:#117864 !important; border:2px solid #48c9b0 !important; box-shadow:0 4px 0 #0e6251 !important; color:#fff !important; text-align:left !important; justify-content:flex-start !important; font-weight:900 !important; }
     div[class*="st-key-module_nav_master"] button:hover { background:#3498db !important; }
     div[class*="st-key-module_nav_pl"] button:hover { background:#2980b9 !important; }
     div[class*="st-key-module_nav_inc"] button:hover { background:#2ecc71 !important; }
@@ -2237,12 +2242,14 @@ st.markdown("""
     div[class*="st-key-module_nav_pl"] button > div,
     div[class*="st-key-module_nav_inc"] button > div,
     div[class*="st-key-module_nav_sna"] button > div,
-    div[class*="st-key-module_nav_arr"] button > div { width:100% !important; justify-content:flex-start !important; text-align:left !important; }
+    div[class*="st-key-module_nav_arr"] button > div,
+    div[class*="st-key-module_nav_bonus"] button > div { width:100% !important; justify-content:flex-start !important; text-align:left !important; }
     div[class*="st-key-module_nav_master"] button p,
     div[class*="st-key-module_nav_pl"] button p,
     div[class*="st-key-module_nav_inc"] button p,
     div[class*="st-key-module_nav_sna"] button p,
-    div[class*="st-key-module_nav_arr"] button p { width:100% !important; text-align:left !important; margin:0 !important; }
+    div[class*="st-key-module_nav_arr"] button p,
+    div[class*="st-key-module_nav_bonus"] button p { width:100% !important; text-align:left !important; margin:0 !important; }
 
 
     /* Every module's Main Dashboard button uses the requested orange-red. */
@@ -2284,6 +2291,7 @@ if st.session_state.get("authenticated") and st.session_state.get("logged_userna
         "sanchalan_portal": "Sanchalan Portal",
         "master_data": "Master Data Management",
         "salary_arrear": "Salary Arrear",
+        "bonus_order": "Bonus Order Generator",
     }
     _module_name = _module_names.get(str(active_page), str(active_page))
     if st.session_state.get("last_tracked_module") != _module_name:
@@ -2465,6 +2473,9 @@ if active_page == "dashboard":
         with st.container(key="module_nav_arr"):
             if st.button("5. वेतन एरियर (Salary Arrear) अंतर विवरण प्रपत्र एवं गणना (7th CPC Landscape) ▶", key="nav_salary_arrear", use_container_width=True):
                 st.query_params["page"] = "salary_arrear"; st.rerun()
+        with st.container(key="module_nav_bonus"):
+            if st.button("6. तदर्थ बोनस आदेश (Bonus Order Generator) ▶", key="nav_bonus_order", use_container_width=True):
+                st.query_params["page"] = "bonus_order"; st.rerun()
         st.markdown('<div class="menu-btn-rel">6. कार्यमुक्ति / कार्यग्रहण (Relieving / Joining) आदेश [शीघ्र उपलब्ध]</div>', unsafe_allow_html=True)
 
 # =============================================================================
@@ -2505,4 +2516,8 @@ elif active_page == "sanchalan_portal":
 elif active_page == "salary_arrear":
     from modules.salary_arrear import render as _render_salary_arrear
     _render_salary_arrear(globals())
+
+elif active_page == "bonus_order":
+    from modules.bonus_order import render as _render_bonus_order
+    _render_bonus_order(globals())
 
