@@ -9819,6 +9819,13 @@
       "Effective From": "2016-01-01",
       "Increment Method": "Move to next vertical cell of applicable Pay Level",
       "Next Increment Date": "1 July; 6 months and above"
+    },
+    {
+      "Record Type": "DA_RATE",
+      "Pay Commission": "7th Pay Commission",
+      "Effective From": "2026-07-01",
+      "DA Rate %": 63,
+      "Notes": "DA arrears for 01-07-2026 to 31-10-2026 credited to GPF; cash payment from 01-11-2026. Finance Department DA order supplied by user."
     }
   ]
 }

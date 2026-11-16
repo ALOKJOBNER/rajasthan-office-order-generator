@@ -245,8 +245,16 @@ class MasterDataService:
             out.append({
                 "_record_id": row.get("_record_id",""),
                 "employee_name": name,
+                "employee_name_hindi": self.employee_value(row,[
+                    "Employee Name (Hindi)", "Employee Name Hindi", "Name (Hindi)",
+                    "Name Hindi", "नाम (हिंदी)", "कर्मचारी का नाम (हिंदी)", "हिंदी नाम"
+                ]),
                 "employee_id": self.employee_value(row,["Employee ID","Employee Code","कर्मचारी आईडी"]),
                 "designation": self.employee_value(row,["Designation","पद"]),
+                "designation_hindi": self.employee_value(row,[
+                    "Designation (Hindi)", "Designation Hindi", "Post (Hindi)",
+                    "पदनाम (हिंदी)", "पद नाम (हिंदी)", "हिंदी पदनाम"
+                ]),
                 "basic_pay": self.employee_value(row,["Basic Pay","मूल वेतन"]),
                 "pay_commission": self.employee_value(row,["Pay Commission","वेतन आयोग","Pay Commission Name"]),
                 "pay_level": level_text,
