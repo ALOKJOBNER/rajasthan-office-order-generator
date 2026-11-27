@@ -753,7 +753,7 @@ table {{ border-collapse:collapse; width:100%; table-layout:fixed; }}
             "--virtual-time-budget=1500", "--no-pdf-header-footer",
             f"--print-to-pdf={pdf_path}", html_path.as_uri(),
         ]
-        proc = _subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+        proc = _subprocess.run(cmd, capture_output=True, text=True, timeout=30)
         if proc.returncode != 0 or not pdf_path.exists() or pdf_path.stat().st_size < 1000:
             detail = (proc.stderr or proc.stdout or "Chrome PDF generation failed").strip()
             raise RuntimeError(f"Chrome PDF generation failed: {detail[-1500:]}")
@@ -1119,6 +1119,291 @@ def _build_sanction_excel_bytes(office, district, order_no, order_date, items):
     return out.getvalue()
 
 
+
+def _nss_prepare_rows(items, vendor_records=None, staff_records=None, beneficiary_records=None):
+    """Prepare NSS/CNA rows from the shared Sanchalan entries and Master Data."""
+    vendor_records = vendor_records or []
+    staff_records = staff_records or []
+    beneficiary_records = beneficiary_records or []
+
+    def lookup(records, name):
+        key = _norm(name)
+        return next((r for r in records if _norm(r.get("name", "")) == key), {}) if key else {}
+
+    prepared = []
+    for item in items or []:
+        if not isinstance(item, dict):
+            continue
+        amount = float(item.get("amount", 0) or 0)
+        role = str(item.get("payment_type", "") or "")
+        vendor_name = str(item.get("vendor_name", "") or "").strip()
+        staff_name = str(item.get("staff_name", "") or "").strip()
+        beneficiary_name = str(item.get("beneficiary_name", "") or "").strip()
+
+        if role == "Staff Reimbursement" or staff_name:
+            payee_name = vendor_name or str(item.get("firm", "") or "").strip()
+            vendor = lookup(vendor_records, payee_name)
+            staff = lookup(staff_records, staff_name or str(item.get("payment_recipient", "")))
+            reimbursement = amount
+        elif role == "Beneficiary" or beneficiary_name:
+            payee_name = beneficiary_name or str(item.get("payment_recipient", "") or item.get("firm", ""))
+            vendor = lookup(beneficiary_records, payee_name)
+            staff = {}
+            reimbursement = 0.0
+        else:
+            payee_name = vendor_name or str(item.get("firm", "") or "").strip()
+            vendor = lookup(vendor_records, payee_name)
+            staff = {}
+            reimbursement = 0.0
+
+        # Older saved entries may not carry structured Master Data fields.
+        legacy_bank = str(item.get("bank_ifsc", "") or "").strip()
+        vendor_account = vendor.get("account", "") or (legacy_bank if not vendor else "")
+        vendor_ifsc = vendor.get("ifsc", "")
+        staff_account = staff.get("account", "")
+        staff_ifsc = staff.get("ifsc", "")
+        prepared.append({
+            "institution": str(item.get("work_description", "") or item.get("inst", "") or ""),
+            "payee": payee_name,
+            "vendor_account": str(vendor_account or ""),
+            "vendor_ifsc": str(vendor_ifsc or ""),
+            "staff": str(staff_name or (staff.get("name", "") if staff else "")),
+            "staff_account": str(staff_account or ""),
+            "staff_ifsc": str(staff_ifsc or ""),
+            "approved": amount,
+            "reimbursement": reimbursement,
+            "bill": str(item.get("bill", "") or ""),
+        })
+    return prepared
+
+
+def _build_nss_pdf_bytes(office, district, order_no, order_date, items,
+                         vendor_records=None, staff_records=None, beneficiary_records=None,
+                         developer_text=""):
+    """Build branded, multi-page A4-landscape CNA/NSS sanction PDF.
+
+    Exactly one table row is rendered for each payment entry. Six entries are
+    placed on each page; sequence numbers continue across pages. The CNA
+    component/sub-component fields intentionally remain blank for handwriting.
+    """
+    from html import escape as _esc
+    from pathlib import Path as _Path
+    from urllib.parse import quote as _quote
+    import os as _os
+    import subprocess as _subprocess
+    import tempfile as _tempfile
+    import base64 as _base64
+
+    rows = _nss_prepare_rows(items, vendor_records, staff_records, beneficiary_records)
+    date_text = order_date.strftime("%d/%m/%Y") if hasattr(order_date, "strftime") else str(order_date or "")
+    # Five rows per page leave adequate room for the approval/declaration block,
+    # developer footer and complete page border without visual collision.
+    # Sequence numbers remain continuous across pages.
+    per_page = 5
+    chunks = [rows[i:i + per_page] for i in range(0, len(rows), per_page)] or [[]]
+    total_approved = sum(float(r.get("approved", 0) or 0) for r in rows)
+    total_reimbursement = sum(float(r.get("reimbursement", 0) or 0) for r in rows)
+
+    def money(value):
+        return f"{float(value or 0):,.2f}"
+
+    def image_data(filename):
+        path = _Path(__file__).resolve().parent.parent / "assets" / filename
+        if not path.exists():
+            return ""
+        return "data:image/png;base64," + _base64.b64encode(path.read_bytes()).decode("ascii")
+
+    emblem_src = image_data("rajasthan_emblem.png")
+    nss_src = image_data("nss_logo.png")
+    office_text = str(office or "राजकीय उच्च माध्यमिक विद्यालय रोजड़ी")
+    district_text = str(district or "जयपुर (राजस्थान)")
+    dev_lines = "आलोक कुमार सिंह | वरिष्ठ अध्यापक | राजकीय उच्च माध्यमिक विद्यालय रोजड़ी | ईमेल: alokjobner@gmail.com"
+
+    pages = []
+    for page_no, chunk in enumerate(chunks, start=1):
+        body_rows = []
+        first_serial = (page_no - 1) * per_page + 1
+        for serial, row in enumerate(chunk, start=first_serial):
+            body_rows.append("<tr>" + "".join([
+                f"<td class='c serial'>{serial}</td>",
+                f"<td>{_esc(str(row.get('institution', '') or ''))}</td>",
+                f"<td class='c'>{_esc(str(row.get('bill', '') or ''))}</td>",
+                f"<td>{_esc(str(row.get('payee', '') or ''))}</td>",
+                f"<td class='small'>{_esc(str(row.get('vendor_account', '') or ''))}</td>",
+                f"<td class='c small'>{_esc(str(row.get('vendor_ifsc', '') or ''))}</td>",
+                f"<td class='c'>{'पुनर्भरण' if float(row.get('reimbursement', 0) or 0) else 'सीधा भुगतान'}</td>",
+                f"<td>{_esc(str(row.get('staff', '') or ''))}</td>",
+                f"<td class='small'>{_esc(str(row.get('staff_account', '') or ''))}</td>",
+                f"<td class='c small'>{_esc(str(row.get('staff_ifsc', '') or ''))}</td>",
+                f"<td class='amt'>{money(row.get('approved', 0))}</td>",
+                f"<td class='amt'>{money(row.get('reimbursement', 0))}</td>",
+            ]) + "</tr>")
+
+        heading = f"""
+        <header class='masthead'>
+          <div class='emblem'>{f'<img src="{emblem_src}" alt="राजस्थान सरकार">' if emblem_src else '<b>राजस्थान<br>सरकार</b>'}<span>राजस्थान सरकार</span></div>
+          <div class='school'><div class='office-label'>कार्यालय प्रधानाचार्य</div>
+            <div class='school-name'>{_esc(office_text)}</div>
+            <div class='district'>पंचायत समिति – सांभरलेक, जिला – {_esc(district_text)}</div></div>
+          <div class='nss'>{f'<img src="{nss_src}" alt="राष्ट्रीय सेवा योजना">' if nss_src else '<b>NSS</b>'}</div>
+        </header>
+        <div class='rule'></div>
+        <div class='meta'><span><b>पत्रांक :</b> {_esc(str(order_no or ''))}</span><span><b>दिनांक :</b> {_esc(date_text)}</span></div>
+        <div class='title-wrap'><span></span><div class='main-title'>भुगतान स्वीकृति आदेश</div><span></span></div>
+        <div class='english-title'>(FINANCIAL &amp; ADMINISTRATIVE SANCTION ORDER)</div>
+        <div class='subject'><b>विषय :</b> राष्ट्रीय सेवा योजना (NSS) के अंतर्गत स्वीकृत अनुदान से सामग्री क्रय, सेवाएँ प्राप्त करने, NSS गतिविधियों के क्रियान्वयन, वेंडर को भुगतान एवं कर्मचारी द्वारा किए गए भुगतान के पुनर्भरण की स्वीकृति के संबंध में।</div>
+        <div class='sanction-intro'>राष्ट्रीय सेवा योजना (NSS) के क्रियान्वयन हेतु विद्यालय को प्राप्त अनुदान में से निम्नलिखित व्यय के लिए कुल ₹ <b>{money(total_approved)}</b> (रुपये ______________________________ मात्र) की वित्तीय एवं प्रशासनिक स्वीकृति प्रदान की जाती है।</div>
+        <div class='scheme'>
+          <div><b>योजना का नाम</b><strong>National Service Scheme (NSS)</strong><b>PFMS Scheme Code</b><strong>9230</strong></div>
+          <div><b>Component Code</b><span class='blank-line'></span><b>Sub-Component Code</b><span class='blank-line'></span><b>वित्तीय वर्ष</b><span class='blank-line'></span></div>
+        </div>
+        """
+        if page_no > 1:
+            heading = heading.replace("भुगतान स्वीकृति आदेश", "भुगतान स्वीकृति आदेश — अगला पृष्ठ", 1)
+
+        totals = ""
+        approval = ""
+        if page_no == len(chunks):
+            totals = f"<tr class='total-row'><td colspan='10' class='total-label'>कुल योग</td><td class='amt'>₹ {money(total_approved)}</td><td class='amt'>₹ {money(total_reimbursement)}</td></tr>"
+            approval = """
+            <div class='payment-note'><b>भुगतान का प्रकार :</b> (i) सीधा भुगतान – वेंडर / फर्म को PFMS के माध्यम से भुगतान। &nbsp;&nbsp; (ii) पुनर्भरण – कर्मचारी द्वारा NSS गतिविधियों हेतु पूर्व में किए गए भुगतान की राशि का पुनर्भरण।</div>
+            <div class='declaration'>उक्त स्वीकृत राशि का भुगतान PFMS के माध्यम से संबंधित वेंडर के बैंक खाते में अथवा कर्मचारी द्वारा किए गए भुगतान के मूल बिल तथा भुगतान प्रमाण के सत्यापन उपरांत नियमानुसार उसके बैंक खाते में पुनर्भरण के रूप में किया जाएगा। एक ही बिल के विरुद्ध दोहरा भुगतान नहीं किया जाएगा। अतः उपलब्ध अनुदान एवं लागू वित्तीय नियमों के अधीन उपर्युक्त व्यय की स्वीकृति प्रदान की जाती है।</div>
+            <div class='sign-row'><div>स्थान : रोजड़ी</div><div class='sign'>प्रधानाचार्य /<br>सक्षम स्वीकृति अधिकारी<br><span>राजकीय उच्च माध्यमिक विद्यालय रोजड़ी<br>पंचायत समिति सांभरलेक, जिला जयपुर (राजस्थान)</span></div></div>
+            """
+        pages.append(f"""<section class='page'>
+          {heading}
+          <div class='table-title'>स्वीकृत व्यय एवं भुगतान का विवरण</div>
+          <table class='detail'><colgroup>
+            <col style='width:3.5%'><col style='width:10%'><col style='width:8%'><col style='width:10%'><col style='width:9%'><col style='width:6%'><col style='width:8%'><col style='width:10%'><col style='width:9%'><col style='width:6%'><col style='width:10%'><col style='width:10%'>
+          </colgroup><thead><tr>
+            <th>क्र.<br>सं.</th><th>मद / कार्य का विवरण<br>(सामग्री / सेवा / गतिविधि)</th><th>बिल संख्या<br>एवं दिनांक</th><th colspan='3'>वेंडर / फर्म (भुगतान प्राप्तकर्ता) का विवरण</th><th>भुगतान का प्रकार</th><th colspan='3'>पुनर्भरण प्राप्तकर्ता (कर्मचारी) का विवरण</th><th>स्वीकृत राशि<br>(₹)</th><th>पुनर्भरण राशि<br>(₹)</th>
+          </tr><tr class='subhead'><th></th><th></th><th></th><th>नाम</th><th>बैंक खाता संख्या</th><th>IFSC कोड</th><th></th><th>नाम</th><th>बैंक खाता संख्या</th><th>IFSC कोड</th><th></th><th></th></tr></thead>
+          <tbody>{''.join(body_rows)}{totals}</tbody></table>
+          {approval}
+          <footer><div class='developer'>सॉफ्टवेयर डेवलपर: <b>आलोक कुमार सिंह</b>, वरिष्ठ अध्यापक, राजकीय उच्च माध्यमिक विद्यालय रोजड़ी<br>ईमेल: alokjobner@gmail.com</div><div class='page-number'>पृष्ठ {page_no} / {len(chunks)}</div></footer>
+        </section>""")
+
+    html_doc = f"""<!doctype html><html lang='hi'><head><meta charset='utf-8'><style>
+    @page{{size:A4 landscape;margin:7mm}}
+    *{{box-sizing:border-box}} body{{font-family:'Nirmala UI','Noto Sans Devanagari','Mangal',sans-serif;color:#17213b;margin:0;font-size:8.2pt}}
+    .page{{position:relative;width:100%;height:195mm;min-height:195mm;max-height:195mm;page-break-after:always;break-after:page;border:1.4px solid #163f91;padding:4mm 5mm 15mm;overflow:hidden;box-sizing:border-box}}
+    .page:last-child{{page-break-after:auto;break-after:auto}}
+    .masthead{{display:grid;grid-template-columns:18mm 1fr 23mm;align-items:center;min-height:22mm;text-align:center}}
+    .emblem,.nss{{display:flex;flex-direction:column;align-items:center;justify-content:center;font-size:6pt;color:#111}}
+    .emblem img{{width:13mm;height:16mm;object-fit:contain}} .nss img{{width:19mm;height:19mm;object-fit:contain}}
+    .emblem span{{font-weight:bold}} .office-label{{font-size:15pt;font-weight:800;color:#163f91;line-height:1.15}}
+    .school-name{{font-size:15pt;font-weight:800;color:#a3162d;line-height:1.25}} .district{{font-size:9.2pt;font-weight:bold;color:#333}}
+    .rule{{border-top:2px solid #163f91;margin:1mm 0 2mm}} .meta{{display:flex;justify-content:space-between;font-size:9pt;font-weight:bold;padding:0 2mm}}
+    .title-wrap{{display:flex;align-items:center;justify-content:center;gap:4mm;margin:1mm 0 0}} .title-wrap span{{width:16mm;border-top:2px solid #163f91}}
+    .main-title{{background:#ffefd1;border:1px solid #e8a04d;border-radius:8mm;padding:1mm 12mm;color:#163f91;font-size:17pt;font-weight:900}}
+    .english-title{{text-align:center;color:#a3162d;font-weight:bold;font-size:9pt;margin-bottom:1.5mm}}
+    .subject{{background:#fff0a9;border-radius:3mm;padding:2mm 3mm;font-size:8.4pt;font-weight:bold;line-height:1.35;margin:1mm 0}}
+    .sanction-intro{{font-size:8pt;line-height:1.35;margin:1.5mm 2mm}}
+    .scheme{{display:grid;grid-template-columns:1fr 1fr;border:1px solid #4777b5;border-radius:3mm;background:#edf4ff;padding:2mm 3mm;margin:1mm 2mm 2mm;font-size:8pt;min-height:17mm}}
+    .scheme>div{{display:grid;grid-template-columns:36mm 1fr;column-gap:2mm;row-gap:1mm;align-items:center}} .scheme>div+div{{border-left:1px solid #4777b5;padding-left:8mm}}
+    .scheme b{{color:#163f91}} .scheme strong{{color:#111}} .blank-line{{display:block;border-bottom:1px solid #333;height:4mm}}
+    .table-title{{background:#c90069;color:#fff;border-radius:5mm;text-align:center;font-size:11pt;font-weight:bold;padding:1mm;margin:1mm auto;width:42%}}
+    table.detail{{width:100%;border-collapse:collapse;table-layout:fixed;font-size:7pt;color:#111}}
+    .detail th,.detail td{{border:1px solid #222;padding:1.3mm .8mm;vertical-align:middle;overflow-wrap:anywhere}}
+    .detail th{{background:#e8f1fb;text-align:center;color:#173c78;font-weight:bold;line-height:1.15}}
+    .detail thead .subhead th{{background:#f7f9fc;height:5mm}} .detail tbody td{{height:6mm;padding:.7mm .6mm}}
+    .detail td.c{{text-align:center}} .detail td.amt{{text-align:right;white-space:nowrap;font-weight:bold}} .detail td.small{{font-size:6.2pt}}
+    .detail .total-row td{{background:#f0e8fb;font-weight:bold;height:8mm}} .total-label{{text-align:right}}
+    .payment-note{{border:1px solid #4777b5;border-radius:2mm;padding:2mm;margin-top:2mm;font-size:7.2pt;line-height:1.3}}
+    .declaration{{font-size:7pt;line-height:1.35;text-align:justify;margin:2mm 1mm}}
+    .sign-row{{display:flex;justify-content:space-between;align-items:flex-end;font-size:8pt;margin:2mm 2mm 0}} .sign{{text-align:center;font-weight:bold;min-width:55mm}} .sign span{{font-size:6.8pt;font-weight:normal}}
+    footer{{position:absolute;bottom:2mm;left:5mm;right:5mm;display:flex;justify-content:space-between;align-items:flex-end;border-top:1px solid #9aa9c2;padding-top:1mm;color:#36445f}}
+    .developer{{font-size:6.1pt;line-height:1.25}} .page-number{{font-size:7pt;font-weight:bold;white-space:nowrap}}
+    </style></head><body>{''.join(pages)}</body></html>"""
+
+    try:
+        from weasyprint import HTML
+        return HTML(string=html_doc, base_url=str(_Path(__file__).resolve().parent.parent)).write_pdf()
+    except Exception as weasy_exc:
+        weasy_error = weasy_exc
+    browser = None
+    candidates = [r"C:\Program Files\Google\Chrome\Application\chrome.exe", r"C:\Program Files\Microsoft\Edge\Application\msedge.exe", r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"]
+    for candidate in candidates:
+        if _Path(candidate).exists():
+            browser = candidate; break
+    if not browser:
+        for name in ("chrome.exe", "msedge.exe", "chrome", "chromium", "chromium-browser"):
+            browser = shutil.which(name)
+            if browser: break
+    if not browser:
+        raise RuntimeError(f"NSS PDF generation failed in WeasyPrint: {weasy_error}") from weasy_error
+    temp_dir = _Path(_tempfile.mkdtemp(prefix="nss_sanction_pdf_"))
+    try:
+        html_path = temp_dir / "nss_order.html"; pdf_path = temp_dir / "nss_order.pdf"
+        html_path.write_text(html_doc, encoding="utf-8")
+        proc = _subprocess.run([browser, "--headless=new", "--disable-gpu", "--no-sandbox", "--allow-file-access-from-files", "--no-pdf-header-footer", f"--print-to-pdf={pdf_path}", html_path.as_uri()], capture_output=True, text=True, timeout=60)
+        if proc.returncode or not pdf_path.exists() or pdf_path.stat().st_size < 1000:
+            raise RuntimeError((proc.stderr or proc.stdout or "NSS PDF generation failed")[-1200:])
+        return pdf_path.read_bytes()
+    finally:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+
+def _build_nss_excel_bytes(office, district, order_no, order_date, items,
+                           vendor_records=None, staff_records=None, beneficiary_records=None):
+    """Build an editable CNA/NSS workbook with exactly one row per entry."""
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, Alignment, Border, Side, PatternFill
+    from openpyxl.utils import get_column_letter
+    from openpyxl.worksheet.page import PageMargins
+    from io import BytesIO
+
+    rows = _nss_prepare_rows(items, vendor_records, staff_records, beneficiary_records)
+    date_text = order_date.strftime("%d/%m/%Y") if hasattr(order_date, "strftime") else str(order_date or "")
+    wb = Workbook(); ws = wb.active; ws.title = "NSS Sanction Order"
+    headers = ["क्र.सं.", "मद / कार्य का विवरण", "बिल संख्या एवं दिनांक", "वेंडर / फर्म का नाम", "वेंडर बैंक खाता संख्या", "वेंडर IFSC", "भुगतान का प्रकार", "पुनर्भरण प्राप्तकर्ता कर्मचारी", "कर्मचारी बैंक खाता संख्या", "कर्मचारी IFSC", "स्वीकृत राशि (₹)", "पुनर्भरण राशि (₹)", "कंपोनेंट (हस्तलिखित)"]
+    widths = [8, 27, 20, 25, 22, 15, 18, 28, 22, 15, 17, 18, 25]
+    for i, width in enumerate(widths, 1): ws.column_dimensions[get_column_letter(i)].width = width
+    thin = Side(style="thin", color="223355"); border = Border(left=thin, right=thin, top=thin, bottom=thin)
+    title_fill = PatternFill("solid", fgColor="FFF0C2"); head_fill = PatternFill("solid", fgColor="DCE9F8")
+    ws.merge_cells("A1:M1"); ws["A1"] = "कार्यालय प्रधानाचार्य — " + str(office or "राजकीय उच्च माध्यमिक विद्यालय रोजड़ी")
+    ws["A1"].font = Font(name="Nirmala UI", size=16, bold=True, color="163F91"); ws["A1"].alignment = Alignment(horizontal="center")
+    ws.merge_cells("A2:M2"); ws["A2"] = "पंचायत समिति – सांभरलेक, जिला – " + str(district or "जयपुर (राजस्थान)")
+    ws["A2"].font = Font(name="Nirmala UI", size=11, bold=True); ws["A2"].alignment = Alignment(horizontal="center")
+    ws.merge_cells("A3:M3"); ws["A3"] = "राष्ट्रीय सेवा योजना (NSS) — भुगतान स्वीकृति आदेश"
+    ws["A3"].font = Font(name="Nirmala UI", size=15, bold=True, color="163F91"); ws["A3"].fill = title_fill; ws["A3"].alignment = Alignment(horizontal="center")
+    ws.merge_cells("A4:F4"); ws["A4"] = f"पत्रांक: {order_no or ''}"; ws.merge_cells("G4:M4"); ws["G4"] = f"दिनांक: {date_text}"
+    ws.merge_cells("A5:M5"); ws["A5"] = "योजना का नाम: National Service Scheme (NSS)     PFMS Scheme Code: 9230     Component Code: __________     Sub-Component Code: __________     वित्तीय वर्ष: __________"
+    ws["A5"].font = Font(name="Nirmala UI", size=10, bold=True); ws["A5"].alignment = Alignment(wrap_text=True, vertical="center"); ws.row_dimensions[5].height = 34
+    ws.merge_cells("A6:M6"); ws["A6"] = "विषय: NSS गतिविधियों के अंतर्गत सामग्री / सेवा भुगतान एवं कर्मचारी पुनर्भरण की स्वीकृति"; ws["A6"].font = Font(name="Nirmala UI", bold=True); ws["A6"].alignment = Alignment(horizontal="center")
+    for c, heading in enumerate(headers, 1):
+        cell = ws.cell(7, c, heading); cell.font = Font(name="Nirmala UI", bold=True, size=9, color="163F91"); cell.fill = head_fill; cell.border = border; cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    ws.row_dimensions[7].height = 40
+    total_approved = 0.0; total_reimb = 0.0
+    for i, row in enumerate(rows, start=1):
+        vals = [i, row.get("institution", ""), row.get("bill", ""), row.get("payee", ""), row.get("vendor_account", ""), row.get("vendor_ifsc", ""), "पुनर्भरण" if float(row.get("reimbursement", 0) or 0) else "सीधा भुगतान", row.get("staff", ""), row.get("staff_account", ""), row.get("staff_ifsc", ""), float(row.get("approved", 0) or 0), float(row.get("reimbursement", 0) or 0), ""]
+        excel_row = 8 + i - 1
+        for c, value in enumerate(vals, 1):
+            cell = ws.cell(excel_row, c, value); cell.font = Font(name="Nirmala UI", size=9); cell.border = border
+            cell.alignment = Alignment(horizontal="right" if c in (11, 12) else ("center" if c in (1, 6, 7, 10) else "left"), vertical="center", wrap_text=True)
+        ws.cell(excel_row, 11).number_format = '#,##0.00'; ws.cell(excel_row, 12).number_format = '#,##0.00'; ws.row_dimensions[excel_row].height = 38
+        total_approved += float(row.get("approved", 0) or 0); total_reimb += float(row.get("reimbursement", 0) or 0)
+    total_row = 8 + len(rows)
+    ws.merge_cells(start_row=total_row, start_column=1, end_row=total_row, end_column=10); ws.cell(total_row, 1, "कुल योग")
+    ws.cell(total_row, 11, total_approved); ws.cell(total_row, 12, total_reimb); ws.cell(total_row, 13, "")
+    for c in range(1, 14):
+        cell = ws.cell(total_row, c); cell.font = Font(name="Nirmala UI", bold=True, size=10); cell.border = border; cell.fill = PatternFill("solid", fgColor="E2F0D9")
+    ws.cell(total_row, 11).number_format = '#,##0.00'; ws.cell(total_row, 12).number_format = '#,##0.00'
+    note_row = total_row + 2
+    ws.merge_cells(start_row=note_row, start_column=1, end_row=note_row, end_column=13)
+    ws.cell(note_row, 1, "भुगतान का प्रकार: सीधा भुगतान PFMS के माध्यम से वेंडर / फर्म को; पुनर्भरण कर्मचारी द्वारा NSS गतिविधियों हेतु पूर्व में किए गए भुगतान का नियमानुसार पुनर्भरण।")
+    ws.cell(note_row, 1).font = Font(name="Nirmala UI", size=9); ws.cell(note_row, 1).alignment = Alignment(wrap_text=True); ws.row_dimensions[note_row].height = 30
+    dev_row = note_row + 2
+    ws.merge_cells(start_row=dev_row, start_column=1, end_row=dev_row, end_column=13)
+    ws.cell(dev_row, 1, "सॉफ्टवेयर डेवलपर: आलोक कुमार सिंह, वरिष्ठ अध्यापक, राजकीय उच्च माध्यमिक विद्यालय रोजड़ी | ईमेल: alokjobner@gmail.com")
+    ws.cell(dev_row, 1).font = Font(name="Nirmala UI", size=9, bold=True); ws.cell(dev_row, 1).alignment = Alignment(horizontal="left")
+    ws.sheet_view.showGridLines = False; ws.freeze_panes = "A8"
+    ws.page_setup.orientation = "landscape"; ws.page_setup.paperSize = ws.PAPERSIZE_A4
+    ws.sheet_properties.pageSetUpPr.fitToPage = True; ws.page_setup.fitToWidth = 1; ws.page_setup.fitToHeight = 0
+    ws.page_margins = PageMargins(left=.18, right=.18, top=.25, bottom=.35, header=.1, footer=.15)
+    ws.print_title_rows = "1:7"; ws.print_area = f"A1:M{dev_row}"
+    ws.oddFooter.left.text = "NSS भुगतान स्वीकृति आदेश"; ws.oddFooter.center.text = "सॉफ्टवेयर डेवलपर: आलोक कुमार सिंह | alokjobner@gmail.com"; ws.oddFooter.right.text = "पृष्ठ &P / &N"
+    out = BytesIO(); wb.save(out); out.seek(0); return out.getvalue()
+
 def _legacy_to_records(vendor_dict, beneficiary_dict):
     vendors=[]
     for name, info in (vendor_dict or {}).items():
@@ -1205,6 +1490,9 @@ def render(context):
         "SAN_DATA_FILE", "_show_module_cloud_status", "datetime",
         "load_json_data", "save_json_data", "st"
     ] if name in context})
+    # The module previously referenced developer_text without defining it.
+    # Keep the footer optional and safe when the host app has no such setting.
+    developer_text = str(context.get("developer_text", "") or "")
     _show_module_cloud_status("sanchalan_portal")
     if st.button("⬅ मुख्य डैशबोर्ड पर वापस जाएँ", key="back_dashboard_sanchalan", use_container_width=False):
         st.query_params["page"] = "dashboard"
@@ -1296,8 +1584,7 @@ def render(context):
     staff_records = _records(staff_rows, "staff")
 
     if not school_list:
-        st.warning("⚠️ School Master Data में अभी कोई विद्यालय उपलब्ध नहीं है। पहले Master Data Management में विद्यालय जोड़ें।")
-        return
+        st.warning("⚠️ School Master Data में अभी कोई विद्यालय उपलब्ध नहीं है। SNA प्रविष्टि के लिए पहले Master Data Management में विद्यालय जोड़ें।")
     if not vendor_records and not beneficiary_records:
         st.warning("⚠️ Vendor/Beneficiary Master Data में कोई record उपलब्ध नहीं है। पहले Master Data Management में records जोड़ें।")
 
@@ -1338,7 +1625,7 @@ def render(context):
 
     st.markdown("""
     <div class="main-header" style="padding: 12px; margin-bottom: 15px;">
-        <h2 style="color: #f4d03f; margin:0; font-size: 22px;">संचालन पोर्टल भुगतान स्वीकृति आदेश (SNA Sanction Order) मॉड्यूल</h2>
+        <h2 style="color: #f4d03f; margin:0; font-size: 22px;">संचालन पोर्टल भुगतान स्वीकृति आदेश (SNA / CNA) मॉड्यूल</h2>
         <p style="color: #aed6f1; margin:3px 0 0 0; font-size: 12px;">
             School / Vendor / Beneficiary / Component विवरण केवल Master Data Management से प्राप्त होंगे।
         </p>
@@ -1354,6 +1641,132 @@ def render(context):
         f" &nbsp;|&nbsp; ELE Component: {len(component_master.get('ELE', []))} &nbsp;|&nbsp; Staff: {len(staff_records)}</div>",
         unsafe_allow_html=True,
     )
+    st.markdown("<h5 style='color:#f39c12; margin-bottom: 4px;'>१. भुगतान पोर्टल / स्वीकृति प्रकार चुनें</h5>", unsafe_allow_html=True)
+    sanction_type = st.radio(
+        "किस पोर्टल के लिए भुगतान प्रविष्टियाँ करनी हैं?",
+        ["SNA", "CNA"], horizontal=True, key="sanchalan_entry_portal_type",
+        format_func=lambda x: "SNA — संचालन पोर्टल" if x == "SNA" else "CNA — PFMS / NSS पोर्टल",
+    )
+    st.caption("चयन के अनुसार अलग-अलग प्रविष्टि फॉर्म खुलेगा। SNA का मौजूदा फॉर्म और मास्टर डेटा प्रक्रिया यथावत है।")
+
+    if sanction_type == "CNA":
+        from pathlib import Path as _Path
+        cna_data_file = str(_Path(SAN_DATA_FILE).with_name("cna_nss_data.json"))
+        if "cna_bundle_loaded" not in st.session_state:
+            cna_bundle = load_json_data(cna_data_file, {"office_data": {}, "items": []})
+            st.session_state.cna_office = cna_bundle.get("office_data", {}) or {}
+            st.session_state.cna_items = cna_bundle.get("items", []) or []
+            st.session_state.cna_bundle_loaded = True
+        cna_office = st.session_state.get("cna_office", {}) or {}
+
+        st.markdown("<h5 style='color:#f39c12; margin-bottom: 4px;'>२. CNA / NSS आदेश विवरण</h5>", unsafe_allow_html=True)
+        c1, c2, c3 = st.columns(3)
+        with c1:
+            cna_order_office = st.text_input("कार्यालय / विद्यालय का नाम:", cna_office.get("office_name", saved_san_off.get("office_name", "राजकीय उच्च माध्यमिक विद्यालय, रोजड़ी, पंचायत समिति सांभर लेक")), key="cna_office_name")
+            cna_order_no = st.text_input("पत्रांक / आदेश क्रमांक:", cna_office.get("order_no", "राउमावि/रोजड़ी/CNA/NSS/2026-27/"), key="cna_order_no")
+        with c2:
+            cna_district = st.text_input("जिला:", cna_office.get("district", saved_san_off.get("district", "जयपुर")), key="cna_district")
+            cna_order_date = st.date_input("आदेश दिनांक:", datetime.now(), key="cna_order_date")
+        with c3:
+            st.markdown("<div style='padding-top:28px;color:#2ecc71;font-weight:700'>✔ PFMS Scheme Code: 9230</div>", unsafe_allow_html=True)
+            st.caption("Component Code / Sub-Component Code PDF में हस्तलिखित भरने हेतु खाली रहेंगे।")
+
+        st.markdown("<hr style='border-color:#1b4f72;margin:12px 0'>", unsafe_allow_html=True)
+        st.markdown("<h5 style='color:#5dade2;margin-bottom:4px'>३. CNA / NSS भुगतान प्रविष्टि</h5>", unsafe_allow_html=True)
+        n1, n2 = st.columns(2)
+        with n1:
+            cna_work = st.text_input("मद / कार्य का विवरण (सामग्री / सेवा / गतिविधि):", key="cna_work_description", placeholder="जैसे NSS शिविर हेतु सामग्री क्रय")
+            cna_bill = st.text_input("बिल संख्या एवं दिनांक:", key="cna_bill_no")
+            cna_amount = st.number_input("स्वीकृत राशि (₹):", min_value=1.0, max_value=5000000.0, value=1.0, step=1.0, key="cna_amount")
+        with n2:
+            cna_pay_mode = st.radio("भुगतान का प्रकार:", ["सीधा भुगतान — वेंडर / फर्म", "पुनर्भरण — कर्मचारी"], key="cna_pay_mode")
+            cna_vendor_name = ""
+            cna_staff_name = ""
+            if vendor_records:
+                cna_vendor_idx = st.selectbox("वेंडर / फर्म (Vendor Master):", list(range(len(vendor_records))), format_func=lambda i: vendor_records[i]["name"], key="cna_vendor_select")
+                cna_vendor_name = vendor_records[cna_vendor_idx]["name"]
+                _vrec = vendor_records[cna_vendor_idx]
+                st.caption(f"वेंडर बैंक खाता: {_vrec.get('account','') or 'उपलब्ध नहीं'} | IFSC: {_vrec.get('ifsc','') or 'उपलब्ध नहीं'}")
+            else:
+                st.warning("Vendor Master Data में कोई वेंडर उपलब्ध नहीं है।")
+            if cna_pay_mode.startswith("पुनर्भरण"):
+                if staff_records:
+                    cna_staff_idx = st.selectbox("पुनर्भरण प्राप्तकर्ता कर्मचारी (Employee Master):", list(range(len(staff_records))), format_func=lambda i: staff_records[i]["name"], key="cna_staff_select")
+                    cna_staff_name = staff_records[cna_staff_idx]["name"]
+                    _srec = staff_records[cna_staff_idx]
+                    st.caption(f"कर्मचारी बैंक खाता: {_srec.get('account','') or 'उपलब्ध नहीं'} | IFSC: {_srec.get('ifsc','') or 'उपलब्ध नहीं'}")
+                else:
+                    st.warning("Employee Master Data में कोई कर्मचारी उपलब्ध नहीं है।")
+
+        if st.button("➕ CNA भुगतान प्रविष्टि जोड़ें", key="btn_add_cna_row", use_container_width=True):
+            if not cna_work.strip():
+                st.error("कृपया मद / कार्य का विवरण भरें।")
+            elif not cna_bill.strip():
+                st.error("कृपया बिल संख्या एवं दिनांक भरें।")
+            elif not cna_vendor_name:
+                st.error("कृपया Vendor Master से वेंडर चुनें।")
+            elif cna_pay_mode.startswith("पुनर्भरण") and not cna_staff_name:
+                st.error("कृपया Employee Master से पुनर्भरण प्राप्तकर्ता चुनें।")
+            else:
+                cna_item = {
+                    "work_description": cna_work.strip(), "bill": cna_bill.strip(),
+                    "amount": float(cna_amount), "vendor_name": cna_vendor_name,
+                    "staff_name": cna_staff_name,
+                    "payment_type": "Staff Reimbursement" if cna_pay_mode.startswith("पुनर्भरण") else "Vendor",
+                    "payment_recipient": cna_staff_name if cna_staff_name else cna_vendor_name,
+                    "firm": cna_vendor_name,
+                    "reimb_status": "Yes" if cna_staff_name else "No",
+                    "comp_rem": "",
+                }
+                st.session_state.cna_items.append(cna_item)
+                cna_office_save = {"office_name": cna_order_office.strip(), "district": cna_district.strip(), "order_no": cna_order_no.strip()}
+                st.session_state.cna_office = cna_office_save
+                save_json_data(cna_data_file, {"office_data": cna_office_save, "items": st.session_state.cna_items})
+                st.success("CNA / NSS भुगतान प्रविष्टि सुरक्षित कर दी गई है।")
+                st.rerun()
+
+        if st.session_state.cna_items:
+            st.markdown("### ४. दर्ज CNA / NSS भुगतान प्रविष्टियाँ")
+            cna_display = []
+            for idx, item in enumerate(st.session_state.cna_items, start=1):
+                cna_display.append({"क्रमांक": idx, "मद / कार्य विवरण": item.get("work_description", ""), "बिल": item.get("bill", ""), "वेंडर": item.get("vendor_name", ""), "भुगतान": "पुनर्भरण" if item.get("staff_name") else "सीधा भुगतान", "कर्मचारी": item.get("staff_name", ""), "राशि (₹)": item.get("amount", 0)})
+            st.dataframe(pd.DataFrame(cna_display), use_container_width=True, hide_index=True)
+            d1, d2 = st.columns([3, 1])
+            with d1:
+                if st.button("🗑️ अंतिम CNA प्रविष्टि हटाएँ", key="btn_remove_last_cna"):
+                    st.session_state.cna_items.pop()
+                    save_json_data(cna_data_file, {"office_data": st.session_state.get("cna_office", {}), "items": st.session_state.cna_items})
+                    st.rerun()
+            with d2:
+                st.metric("कुल स्वीकृत राशि", f"₹ {sum(float(x.get('amount',0) or 0) for x in st.session_state.cna_items):,.2f}")
+
+        st.markdown("<hr style='border-color:#1b4f72;margin:12px 0'>", unsafe_allow_html=True)
+        st.markdown("<h5 style='color:#f39c12;margin-bottom:4px'>५. CNA / NSS PDF एवं Excel</h5>", unsafe_allow_html=True)
+        if st.session_state.cna_items:
+            cna_pdf = None; cna_excel = None
+            try:
+                cna_pdf = _build_nss_pdf_bytes(cna_order_office, cna_district, cna_order_no, cna_order_date, st.session_state.cna_items, vendor_records, staff_records, beneficiary_records, developer_text)
+            except Exception as exc:
+                st.error(f"CNA PDF बनाने में समस्या: {type(exc).__name__}: {exc}")
+            try:
+                cna_excel = _build_nss_excel_bytes(cna_order_office, cna_district, cna_order_no, cna_order_date, st.session_state.cna_items, vendor_records, staff_records, beneficiary_records)
+            except Exception as exc:
+                st.error(f"CNA Excel बनाने में समस्या: {type(exc).__name__}: {exc}")
+            f1, f2 = st.columns(2)
+            with f1:
+                if cna_pdf:
+                    st.download_button("📄 CNA / NSS भुगतान स्वीकृति आदेश डाउनलोड करें (PDF)", cna_pdf, file_name=f"CNA_NSS_Payment_Sanction_Order_{datetime.now().strftime('%Y%m%d')}.pdf", mime="application/pdf", key="download_cna_nss_pdf", use_container_width=True)
+            with f2:
+                if cna_excel:
+                    st.download_button("📊 CNA / NSS भुगतान स्वीकृति आदेश डाउनलोड करें (Excel)", cna_excel, file_name=f"CNA_NSS_Payment_Sanction_Order_{datetime.now().strftime('%Y%m%d')}.xlsx", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", key="download_cna_nss_excel", use_container_width=True)
+        else:
+            st.info("पहले कम-से-कम एक CNA / NSS भुगतान प्रविष्टि जोड़ें।")
+        return
+
+    if not school_list:
+        st.warning("SNA संचालन पोर्टल की प्रविष्टि के लिए School Master Data में कम-से-कम एक विद्यालय आवश्यक है।")
+        return
+
     st.markdown("<h5 style='color:#f39c12; margin-bottom: 4px;'>१. प्रधान कार्यालय एवं आदेश विवरण</h5>", unsafe_allow_html=True)
     sc1, sc2, sc3 = st.columns(3)
     with sc1:
@@ -1636,41 +2049,58 @@ def render(context):
         <p class="total">कुल योग: ₹ {fallback_total:,.2f}</p>
         </div></body></html>"""
 
-        # FINAL OUTPUTS
-        # PDF and Excel are intentionally generated independently.
-        developer_text = "सॉफ्टवेयर डेवलपर: आलोक कुमार सिंह, वरिष्ठ अध्यापक, राजकीय उच्च माध्यमिक विद्यालय, रोजड़ी | ईमेल: alokjobner@gmail.com"
+        # FINAL OUTPUTS — choose the sanction format once for both PDF and Excel.
+        sanction_type = "SNA"  # SNA branch only; CNA returns before this unchanged legacy form.
 
         pdf_bytes = None
         excel_bytes = None
         pdf_error = None
         excel_error = None
-
-        # PDF: Chrome/Edge engine retained for correct Devanagari shaping.
-        try:
-            pdf_bytes = _build_sanction_pdf_bytes(
-                san_office, san_district, san_order_no, san_order_date,
-                st.session_state.san_items, developer_text
-            )
-        except Exception as exc:
-            pdf_error = f"{type(exc).__name__}: {exc}"
-
-        # Excel is completely independent from PDF generation.
-        try:
-            excel_bytes = _build_sanction_excel_bytes(
-                san_office, san_district, san_order_no, san_order_date,
-                st.session_state.san_items
-            )
-        except Exception as exc:
-            excel_error = f"{type(exc).__name__}: {exc}"
+        if sanction_type == "SNA":
+            try:
+                pdf_bytes = _build_sanction_pdf_bytes(
+                    san_office, san_district, san_order_no, san_order_date,
+                    st.session_state.san_items, developer_text
+                )
+            except Exception as exc:
+                pdf_error = f"{type(exc).__name__}: {exc}"
+            try:
+                excel_bytes = _build_sanction_excel_bytes(
+                    san_office, san_district, san_order_no, san_order_date,
+                    st.session_state.san_items
+                )
+            except Exception as exc:
+                excel_error = f"{type(exc).__name__}: {exc}"
+            file_prefix = "SNA_Sanchalan_Sanction_Order"
+            output_label = "संचालन पोर्टल"
+        else:
+            try:
+                pdf_bytes = _build_nss_pdf_bytes(
+                    san_office, san_district, san_order_no, san_order_date,
+                    st.session_state.san_items, vendor_records, staff_records,
+                    beneficiary_records, developer_text
+                )
+            except Exception as exc:
+                pdf_error = f"{type(exc).__name__}: {exc}"
+            try:
+                excel_bytes = _build_nss_excel_bytes(
+                    san_office, san_district, san_order_no, san_order_date,
+                    st.session_state.san_items, vendor_records, staff_records,
+                    beneficiary_records
+                )
+            except Exception as exc:
+                excel_error = f"{type(exc).__name__}: {exc}"
+            file_prefix = "CNA_NSS_Payment_Sanction_Order"
+            output_label = "NSS भुगतान"
 
         out1, out2 = st.columns(2)
 
         with out1:
             if pdf_bytes:
                 st.download_button(
-                    label="📄 संचालन पोर्टल आदेश डाउनलोड करें (PDF)",
+                    label=f"📄 {output_label} स्वीकृति आदेश डाउनलोड करें (PDF)",
                     data=pdf_bytes,
-                    file_name=f"Sanchalan_Sanction_Order_{datetime.now().strftime('%Y%m%d')}.pdf",
+                    file_name=f"{file_prefix}_{datetime.now().strftime('%Y%m%d')}.pdf",
                     mime="application/pdf",
                     key="download_sanchalan_pdf",
                     use_container_width=True,
@@ -1678,21 +2108,24 @@ def render(context):
                 st.caption("यदि PDF में सैंक्शन का प्रारूप सही नहीं है तो आप एक्सेल फाइल डाउनलोड करके उसे अपने अनुसार प्रारूप में बदल लें।")
             else:
                 st.error(f"PDF बनाने में समस्या: {pdf_error}")
-                st.download_button(
-                    label="🖨 Print Preview (HTML)",
-                    data=fallback_html,
-                    file_name=f"Sanchalan_Sanction_Order_{datetime.now().strftime('%Y%m%d')}.html",
-                    mime="text/html",
-                    key="download_sanchalan_html_fallback",
-                    use_container_width=True,
-                )
+                if sanction_type == "SNA":
+                    st.download_button(
+                        label="🖨 Print Preview (HTML)",
+                        data=fallback_html,
+                        file_name=f"Sanchalan_Sanction_Order_{datetime.now().strftime('%Y%m%d')}.html",
+                        mime="text/html",
+                        key="download_sanchalan_html_fallback",
+                        use_container_width=True,
+                    )
+                else:
+                    st.info("CNA/NSS PDF नहीं बन पाया। कृपया त्रुटि ठीक करके पुनः प्रयास करें; गलत SNA प्रारूप डाउनलोड नहीं कराया जाएगा।")
 
         with out2:
             if excel_bytes:
                 st.download_button(
-                    label="📊 संचालन पोर्टल आदेश डाउनलोड करें (Excel)",
+                    label=f"📊 {output_label} स्वीकृति आदेश डाउनलोड करें (Excel)",
                     data=excel_bytes,
-                    file_name=f"Sanchalan_Sanction_Order_{datetime.now().strftime('%Y%m%d')}.xlsx",
+                    file_name=f"{file_prefix}_{datetime.now().strftime('%Y%m%d')}.xlsx",
                     mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     key="download_sanchalan_excel",
                     use_container_width=True,
