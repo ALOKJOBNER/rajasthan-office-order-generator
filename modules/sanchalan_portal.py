@@ -1625,7 +1625,7 @@ def render(context):
 
     st.markdown("""
     <div class="main-header" style="padding: 12px; margin-bottom: 15px;">
-        <h2 style="color: #f4d03f; margin:0; font-size: 22px;">संचालन पोर्टल भुगतान स्वीकृति आदेश (SNA / CNA) मॉड्यूल</h2>
+        <h2 style="color: #f4d03f; margin:0; font-size: 22px;">SNA SPARSH / CNA भुगतान प्रबंधन मॉड्यूल</h2>
         <p style="color: #aed6f1; margin:3px 0 0 0; font-size: 12px;">
             School / Vendor / Beneficiary / Component विवरण केवल Master Data Management से प्राप्त होंगे।
         </p>
@@ -1645,9 +1645,14 @@ def render(context):
     sanction_type = st.radio(
         "किस पोर्टल के लिए भुगतान प्रविष्टियाँ करनी हैं?",
         ["SNA", "CNA"], horizontal=True, key="sanchalan_entry_portal_type",
-        format_func=lambda x: "SNA — संचालन पोर्टल" if x == "SNA" else "CNA — PFMS / NSS पोर्टल",
+        format_func=lambda x: "SNA SPARSH — भुगतान प्रबंधन" if x == "SNA" else "CNA — PFMS / NSS पोर्टल",
     )
-    st.caption("चयन के अनुसार अलग-अलग प्रविष्टि फॉर्म खुलेगा। SNA का मौजूदा फॉर्म और मास्टर डेटा प्रक्रिया यथावत है।")
+    st.caption("SNA SPARSH का अलग आवंटन एवं भुगतान डेटा-स्टोर है। CNA / NSS का मौजूदा कार्यप्रवाह यथावत रखा गया है।")
+
+    if sanction_type == "SNA":
+        from modules.sna_sparsh import render as render_sna_sparsh
+        render_sna_sparsh(context)
+        return
 
     if sanction_type == "CNA":
         from pathlib import Path as _Path
