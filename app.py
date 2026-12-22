@@ -2468,7 +2468,7 @@ if active_page == "dashboard":
             if st.button("3. वार्षिक सामयिक वेतन वृद्धि (Annual Increment) आदेश जनरेटर ▶", key="nav_increment_order", use_container_width=True):
                 st.query_params["page"] = "increment_order"; st.rerun()
         with st.container(key="module_nav_sna"):
-            if st.button("4. संचालन पोर्टल भुगतान स्वीकृति आदेश / PFMS NSS भुगतान स्वीकृति आदेश (SNA Sanction Order / CNA Sanction Order) जनरेटर ▶", key="nav_sanchalan_portal", use_container_width=True):
+            if st.button("4. SNA SPARSH भुगतान प्रबंधन / CNA-PFMS NSS भुगतान स्वीकृति आदेश जनरेटर ▶", key="nav_sanchalan_portal", use_container_width=True):
                 st.query_params["page"] = "sanchalan_portal"; st.rerun()
         with st.container(key="module_nav_arr"):
             if st.button("5. वेतन एरियर (Salary Arrear) अंतर विवरण प्रपत्र एवं गणना (7th CPC Landscape) ▶", key="nav_salary_arrear", use_container_width=True):
