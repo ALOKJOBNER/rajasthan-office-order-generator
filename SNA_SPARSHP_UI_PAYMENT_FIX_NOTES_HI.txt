@@ -1,0 +1,18 @@
+SNA SPARSH – UI एवं भुगतान डेटा सुधार (22-12-2026)
+
+इस patch में:
+1. Paid by Me चुनने पर Employee Master dropdown form के बाहर दिखता है, ताकि selection पर Streamlit rerun हो और चयन क्लिक किया जा सके।
+2. Employee चयन पर नाम, ID, पदनाम, बैंक, शाखा, खाता और IFSC read-only रूप में दिखते हैं।
+3. Vendor/Beneficiary के मौजूदा Master records से चयन तथा बैंक, शाखा, खाता और IFSC read-only display जोड़ा गया है।
+4. भुगतान प्रविष्टि के लिए दो-column compact layout है।
+5. Fund Allocation तालिका, संपादन और CSV अपडेट एक बंद expander में हैं; क्लिक करने पर ही खुलते हैं।
+6. Excel में PDF-2 के लिए सभी payment entries एक शीट में हैं; हर Paid by Me entry की अलग sheet और Direct Vendor/Beneficiary sheet भी है।
+7. Master Data के records/schema नहीं बदले गए। Employee catalog में केवल read-only bank_branch field जोड़ा गया है। पुराने Sanchalan/CNA/NSS modules में बदलाव नहीं किया गया।
+
+महत्वपूर्ण सीमाएँ:
+- यह patch PDF-2/Paid by Me के official reference PDF template पर final PDF generation/overlay लागू नहीं करता। Excel sheets data grouping के अनुरूप हैं, लेकिन PDF template alignment अभी अलग कार्य है।
+- मौजूदा Vendor/Beneficiary master में रिकॉर्ड न मिलने पर इस patch में नया master record create नहीं होता।
+- वास्तविक Streamlit browser interaction, Supabase data और deployed environment पर end-to-end test आवश्यक है।
+
+लागू करने की विधि:
+ZIP के modules/sna_sparsh.py और master_data_service.py को project में उसी path पर रखें। पहले अपने project का backup लें। बाकी project files को replace न करें।
