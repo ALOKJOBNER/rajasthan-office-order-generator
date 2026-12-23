@@ -1,13 +1,11 @@
 # -*- coding: utf-8 -*-
-"""SNA SPARSH payment workflow. Uses a separate per-user JSON store; does not mutate Master Data."""
+"""SNA SPARSH-only payment workflow. CNA and shared Master Data are not modified."""
 from pathlib import Path
 from datetime import date, datetime
-import json, io
+import json, io, html
 import pandas as pd
 import streamlit as st
 
-# Transcribed only from the user's uploaded Budget Head Wise Details screenshots and
-# Fund Allocation Report. Rows with zero limits remain visible but cannot accept payment.
 SEED_ROWS = [
  {"level":"SEC","budget_head":"2202021130101","object_head":"12","component":"Composite School Grant","sub_component":"Annual Grant (Up to Highest Class X or XII)","total_limit":52500,"actual_expenditure":0,"block_amount":0,"available_limit":52500,"validity":"31-03-2027"},
  {"level":"SEC","budget_head":"2202021130101","object_head":"12","component":"Composite School Grant","sub_component":"Annual Grant (Up to Highest Class X or XII)","total_limit":37500,"actual_expenditure":0,"block_amount":0,"available_limit":37500,"validity":"31-03-2027"},
@@ -18,62 +16,31 @@ SEED_ROWS = [
  {"level":"ELE","budget_head":"2202021130101","object_head":"12","component":"Quality Components (Elementary)","sub_component":"Funds for Quality (LEP, Innovation, Guidance etc.(Elementary)","total_limit":3000,"actual_expenditure":0,"block_amount":0,"available_limit":3000,"validity":"31-03-2027"},
  {"level":"SEC","budget_head":"2202021130101","object_head":"12","component":"Media and Community Mobilization","sub_component":"Community Mobilization (Secondary)","total_limit":2760,"actual_expenditure":0,"block_amount":0,"available_limit":2760,"validity":"31-03-2027"},
  {"level":"SEC","budget_head":"2202021130101","object_head":"12","component":"Quality Components (Secondary and Sr. Secondary)","sub_component":"Funds for Quality (LEP, Innovation, Guidance etc.(Secondary)","total_limit":2000,"actual_expenditure":0,"block_amount":0,"available_limit":2000,"validity":"31-03-2027"},
- {"level":"SEC","budget_head":"2202021130101","object_head":"12","component":"Access & Retention","sub_component":"Opening of New/ Upgraded Schools","total_limit":0,"actual_expenditure":0,"block_amount":0,"available_limit":0,"validity":"31-03-2027"},
- {"level":"SEC","budget_head":"2202021130101","object_head":"12","component":"ICT and Digital Initiatives","sub_component":"Recurring Component (ICT and Digital Initiatives upto Highest Class XII)","total_limit":0,"actual_expenditure":0,"block_amount":0,"available_limit":0,"validity":"31-03-2027"},
- {"level":"SEC","budget_head":"2202021130101","object_head":"12","component":"Kasturba Gandhi Balika Vidyalaya (KGBVs)","sub_component":"KGBVs - Type- IV (NR) (New) (Classes IX – XII)","total_limit":0,"actual_expenditure":0,"block_amount":0,"available_limit":0,"validity":"31-03-2027"},
- {"level":"SEC","budget_head":"2202021130101","object_head":"12","component":"Introduction of Vocational Education at Secondary & Higher Secondary","sub_component":"Recurring support VE - Existing","total_limit":0,"actual_expenditure":0,"block_amount":0,"available_limit":0,"validity":"31-03-2027"},
- {"level":"SEC","budget_head":"2202021130101","object_head":"12","component":"SAMAGRA SHIKSHA","sub_component":"PM-JANMAN","total_limit":0,"actual_expenditure":0,"block_amount":0,"available_limit":0,"validity":"31-03-2027"},
- {"level":"SEC","budget_head":"2202021130102","object_head":"12","component":"Quality Interventions Secondary","sub_component":"Training for In-service Teacher and Head Teachers SEC","total_limit":0,"actual_expenditure":0,"block_amount":0,"available_limit":0,"validity":"31-03-2027"},
- {"level":"SEC","budget_head":"2202021130102","object_head":"12","component":"Financial Support for Teachers Secondary","sub_component":"Financial Support for Teachers (HMs/Teachers) Secondary","total_limit":0,"actual_expenditure":0,"block_amount":0,"available_limit":0,"validity":"31-03-2027"},
- {"level":"SEC","budget_head":"2202021130102","object_head":"12","component":"Gender and Equity Secondary","sub_component":"KGBV Hostel Secondary","total_limit":0,"actual_expenditure":0,"block_amount":0,"available_limit":0,"validity":"31-03-2027"},
- {"level":"SEC","budget_head":"2202021130102","object_head":"12","component":"Gender and Equity Secondary","sub_component":"Rani Laxmibai Atma Raksha Prashikshan Secondary","total_limit":0,"actual_expenditure":0,"block_amount":0,"available_limit":0,"validity":"31-03-2027"},
- {"level":"SEC","budget_head":"2202021130102","object_head":"12","component":"Inclusive Education Secondary","sub_component":"Provision for Children with Special Needs (CWSN) Secondary","total_limit":0,"actual_expenditure":0,"block_amount":0,"available_limit":0,"validity":"31-03-2027"},
- {"level":"SEC","budget_head":"2202021130102","object_head":"12","component":"Introduction of Vocational Education at Secondary & Higher Secondary","sub_component":"Recurring support VE - Existing","total_limit":0,"actual_expenditure":0,"block_amount":0,"available_limit":0,"validity":"31-03-2027"},
- {"level":"SEC","budget_head":"2202021130102","object_head":"12","component":"Access & Retention","sub_component":"Netaji Subhas Chandra Avasiya Vidyalay SEC","total_limit":0,"actual_expenditure":0,"block_amount":0,"available_limit":0,"validity":"31-03-2027"},
- {"level":"SEC","budget_head":"2202021130102","object_head":"12","component":"Access & Retention","sub_component":"Transport and Escort Facilities (SEC)","total_limit":0,"actual_expenditure":0,"block_amount":0,"available_limit":0,"validity":"31-03-2027"},
- {"level":"SEC","budget_head":"2202021130103","object_head":"12","component":"Quality Interventions Secondary","sub_component":"Funds for Quality (LEP, Innovation, Guidance etc) SEC","total_limit":0,"actual_expenditure":0,"block_amount":0,"available_limit":0,"validity":"31-03-2027"},
- {"level":"SEC","budget_head":"2202021130103","object_head":"12","component":"Quality Interventions Secondary","sub_component":"Training for In-service Teacher and Head Teachers SEC","total_limit":0,"actual_expenditure":0,"block_amount":0,"available_limit":0,"validity":"31-03-2027"},
- {"level":"SEC","budget_head":"2202021130103","object_head":"12","component":"Financial Support for Teachers Secondary","sub_component":"Financial Support for Teachers (HMs/Teachers) Secondary","total_limit":0,"actual_expenditure":0,"block_amount":0,"available_limit":0,"validity":"31-03-2027"},
- {"level":"SEC","budget_head":"2202021130103","object_head":"12","component":"Gender and Equity Secondary","sub_component":"Kasturba Gandhi Balika Vidyalaya (KGBVs) SEC","total_limit":0,"actual_expenditure":0,"block_amount":0,"available_limit":0,"validity":"31-03-2027"},
- {"level":"SEC","budget_head":"2202021130103","object_head":"12","component":"Inclusive Education Secondary","sub_component":"Provision for Children with Special Needs (CWSN) Secondary","total_limit":0,"actual_expenditure":0,"block_amount":0,"available_limit":0,"validity":"31-03-2027"},
- {"level":"SEC","budget_head":"2202021130103","object_head":"12","component":"Introduction of Vocational Education at Secondary & Higher Secondary","sub_component":"Recurring support VE - New","total_limit":0,"actual_expenditure":0,"block_amount":0,"available_limit":0,"validity":"31-03-2027"},
- {"level":"SEC","budget_head":"2202021130103","object_head":"12","component":"Introduction of Vocational Education at Secondary & Higher Secondary","sub_component":"Recurring support VE - Existing","total_limit":0,"actual_expenditure":0,"block_amount":0,"available_limit":0,"validity":"31-03-2027"},
- {"level":"ELE","budget_head":"2202021130101","object_head":"12","component":"Inclusive Education ELEMENTARY","sub_component":"Provision for Children with Special Needs (CWSN) ELE","total_limit":0,"actual_expenditure":0,"block_amount":0,"available_limit":0,"validity":"31-03-2027"},
- {"level":"ELE","budget_head":"2202021130101","object_head":"12","component":"RTE Entitlements","sub_component":"Reimbursement towards expenditure incurred for 25 percent of Admission under 12 (1) (c) RTE Act","total_limit":0,"actual_expenditure":0,"block_amount":0,"available_limit":0,"validity":"31-03-2027"},
- {"level":"ELE","budget_head":"2202021130101","object_head":"12","component":"RTE Entitlements","sub_component":"Support to SCPCR","total_limit":0,"actual_expenditure":0,"block_amount":0,"available_limit":0,"validity":"31-03-2027"},
- {"level":"ELE","budget_head":"2202021130101","object_head":"12","component":"Program Management","sub_component":"Program Management (MMMER)","total_limit":0,"actual_expenditure":0,"block_amount":0,"available_limit":0,"validity":"31-03-2027"},
- {"level":"ELE","budget_head":"2202021130101","object_head":"12","component":"Financial Support for Teachers","sub_component":"Financial Support for Teachers (HMs/Teachers)","total_limit":0,"actual_expenditure":0,"block_amount":0,"available_limit":0,"validity":"31-03-2027"},
- {"level":"ELE","budget_head":"2202021130101","object_head":"12","component":"Special Training for age appropriate admission of Out-of-School Children (OoSC) at Elementary Level","sub_component":"Special Training for OoSC - Non-Residential (Fresh)","total_limit":0,"actual_expenditure":0,"block_amount":0,"available_limit":0,"validity":"31-03-2027"},
- {"level":"ELE","budget_head":"2202021130101","object_head":"12","component":"Special Training for age appropriate admission of Out-of-School Children (OoSC) at Elementary Level","sub_component":"Special Training for OoSC - Residential (Fresh)","total_limit":0,"actual_expenditure":0,"block_amount":0,"available_limit":0,"validity":"31-03-2027"},
- {"level":"ELE","budget_head":"2202021130101","object_head":"12","component":"Special Training for age appropriate admission of Out-of-School Children (OoSC) at Elementary Level","sub_component":"Intervention for Migrant Children/ Seasonal Hostel - (Residential)","total_limit":0,"actual_expenditure":0,"block_amount":0,"available_limit":0,"validity":"31-03-2027"},
- {"level":"ELE","budget_head":"2202021130101","object_head":"12","component":"ICT and Digital Initiatives (Elementary)","sub_component":"Recurring Components (ICT and Digital Initiative upto Highest Class VIII)","total_limit":0,"actual_expenditure":0,"block_amount":0,"available_limit":0,"validity":"31-03-2027"},
- {"level":"ELE","budget_head":"2202021130101","object_head":"12","component":"Support at pre-school level","sub_component":"Pre-Primary (Recurring)","total_limit":0,"actual_expenditure":0,"block_amount":0,"available_limit":0,"validity":"31-03-2027"},
- {"level":"ELE","budget_head":"2202021130101","object_head":"12","component":"Academic support through BRC/URC/CRC","sub_component":"Provision for BRCs/URCs","total_limit":0,"actual_expenditure":0,"block_amount":0,"available_limit":0,"validity":"31-03-2027"},
- {"level":"ELE","budget_head":"2202021130101","object_head":"12","component":"Kasturba Gandhi Balika Vidyalaya (KGBV)","sub_component":"KGBV- Type-I (NR) (New) (Classes VI-VIII)","total_limit":0,"actual_expenditure":0,"block_amount":0,"available_limit":0,"validity":"31-03-2027"},
- {"level":"ELE","budget_head":"2202021130101","object_head":"12","component":"TEACHER EDUCATION","sub_component":"Program and Activities and Specific Projects for Research activities (DIETs)","total_limit":0,"actual_expenditure":0,"block_amount":0,"available_limit":0,"validity":"31-03-2027"},
- {"level":"ELE","budget_head":"2202021130101","object_head":"12","component":"Quality Interventions ELEMENTARY","sub_component":"Early Childhood Care and Education (ECCE) ELE","total_limit":0,"actual_expenditure":0,"block_amount":0,"available_limit":0,"validity":"31-03-2027"},
- {"level":"ELE","budget_head":"2202021130101","object_head":"12","component":"Access and Retention ELEMENTARY","sub_component":"Netaji Subhas Chandra Avasiya Vidyalay ELE","total_limit":0,"actual_expenditure":0,"block_amount":0,"available_limit":0,"validity":"31-03-2027"},
- {"level":"ELE","budget_head":"2202021130101","object_head":"12","component":"Access and Retention ELEMENTARY","sub_component":"Transport and Escort Facilities ELE","total_limit":0,"actual_expenditure":0,"block_amount":0,"available_limit":0,"validity":"31-03-2027"},
- {"level":"ELE","budget_head":"2202021130101","object_head":"12","component":"Quality Interventions ELEMENTARY","sub_component":"Academic support through BRC/URC/CRC ELE","total_limit":0,"actual_expenditure":0,"block_amount":0,"available_limit":0,"validity":"31-03-2027"},
- {"level":"ELE","budget_head":"2202021130101","object_head":"12","component":"Quality Interventions ELEMENTARY","sub_component":"ICT and Digital Initiatives ELE","total_limit":0,"actual_expenditure":0,"block_amount":0,"available_limit":0,"validity":"31-03-2027"},
- {"level":"ELE","budget_head":"2202021130101","object_head":"12","component":"Quality Interventions ELEMENTARY","sub_component":"Foundational Literacy and Numeracy-FS ELEMENTARY","total_limit":0,"actual_expenditure":0,"block_amount":0,"available_limit":0,"validity":"31-03-2027"},
- {"level":"ELE","budget_head":"2202021130101","object_head":"12","component":"Gender and Equity ELEMENTARY","sub_component":"Kasturba Gandhi Balika Vidyalaya (KGBVs) ELE","total_limit":0,"actual_expenditure":0,"block_amount":0,"available_limit":0,"validity":"31-03-2027"},
- {"level":"ELE","budget_head":"2202021130101","object_head":"12","component":"Gender and Equity ELEMENTARY","sub_component":"Special Project for Equity ELE","total_limit":0,"actual_expenditure":0,"block_amount":0,"available_limit":0,"validity":"31-03-2027"},
 ]
+
 
 def _store_path(username):
     return Path("output") / "user_data" / str(username).strip().lower() / "sna_sparsh_data.json"
+
 
 def _load(path):
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.exists():
         try:
-            d=json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(d,dict): return d
-        except Exception: pass
-    d={"schema_version":1,"allocation_rows":SEED_ROWS,"payments":[],"office":{"name":"राजकीय उच्च माध्यमिक विद्यालय, रोजड़ी","district":"जयपुर","financial_year":"2026-27"}}
-    _save(path,d)
-    return d
+            data=json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data,dict):
+                data.setdefault("office", {})
+                data.setdefault("allocation_rows", SEED_ROWS)
+                data.setdefault("payments", [])
+                data.setdefault("component_master", [])
+                return data
+        except Exception:
+            pass
+    data={"schema_version":2,"allocation_rows":SEED_ROWS,"payments":[],
+          "component_master":[],"office":{"name":"राजकीय उच्च माध्यमिक विद्यालय, रोजड़ी","agency_code":"RJJP00020098","financial_year":"2026-27"}}
+    _save(path,data)
+    return data
+
 
 def _save(path,data):
     path.parent.mkdir(parents=True,exist_ok=True)
@@ -81,190 +48,236 @@ def _save(path,data):
     tmp.write_text(json.dumps(data,ensure_ascii=False,indent=2),encoding="utf-8")
     tmp.replace(path)
 
+
+def _num(value):
+    try: return round(float(value or 0),2)
+    except (TypeError,ValueError): return 0.0
+
+
+def _balance(row):
+    return round(_num(row.get("total_limit"))-_num(row.get("block_amount"))-_num(row.get("actual_expenditure")),2)
+
+
+def _master_rows(service, master_name):
+    master=service.get_master_by_name(master_name)
+    if not master or master.get("status","active")!="active": return []
+    return service.get_rows(master["master_id"],active_only=True)
+
+
+def _value(row,*aliases):
+    norm=lambda x:" ".join(str(x or "").strip().lower().replace("_"," ").split())
+    lookup={norm(k):v for k,v in (row or {}).items()}
+    for alias in aliases:
+        if norm(alias) in lookup and str(lookup[norm(alias)] or "").strip():
+            return lookup[norm(alias)]
+    return ""
+
+
+def _catalog(rows, kind):
+    result=[]
+    for row in rows:
+        if kind=="school":
+            name=_value(row,"School Name","विद्यालय का नाम","School")
+        elif kind=="vendor":
+            name=_value(row,"Vendor Name","Firm Name","Supplier Name","वेंडर का नाम","फर्म का नाम")
+        elif kind=="beneficiary":
+            name=_value(row,"Beneficiary Name","Name","लाभार्थी का नाम","बेनिफिशियरी का नाम")
+        else:
+            name=_value(row,"Employee Name","कर्मचारी का नाम","Staff Name")
+        if not name: continue
+        result.append({
+            "name":str(name), "record_id":row.get("_record_id",""),
+            "bank":_value(row,"Bank Name","Bank","बैंक का नाम","बैंक"),
+            "branch":_value(row,"Bank Branch","Branch","Branch Name","बैंक शाखा","शाखा"),
+            "account":_value(row,"Account Number","Account No","Bank Account Number","खाता संख्या","खाता नंबर"),
+            "ifsc":_value(row,"IFSC","IFSC Code","आईएफएससी","आईएफएससी कोड"),
+            "employee_id":_value(row,"Employee ID","Employee Code","कार्मिक आईडी"),
+            "designation":_value(row,"Designation","पदनाम","पद"),
+        })
+    return result
+
+
+def _bank_box(title, record, key):
+    with st.container(border=True):
+        st.caption(title)
+        a,b=st.columns(2)
+        a.text_input("बैंक",str(record.get("bank", "") or "उपलब्ध नहीं"),disabled=True,key=f"{key}_bank")
+        b.text_input("शाखा",str(record.get("branch", "") or "उपलब्ध नहीं"),disabled=True,key=f"{key}_branch")
+        c,d=st.columns(2)
+        c.text_input("खाता संख्या",str(record.get("account", "") or "उपलब्ध नहीं"),disabled=True,key=f"{key}_account")
+        d.text_input("IFSC",str(record.get("ifsc", "") or "उपलब्ध नहीं"),disabled=True,key=f"{key}_ifsc")
+
+
 def render(context):
-    st.markdown("""<div class='main-header' style='padding:14px;margin-bottom:14px'><h2 style='color:#f4d03f;margin:0'>SNA SPARSH भुगतान प्रबंधन पोर्टल</h2><p style='color:#aed6f1;margin:4px 0 0'>Budget Head • Component • Sub-component • Available Limit • Payment Sanction</p></div>""",unsafe_allow_html=True)
+    st.markdown("<div class='main-header' style='padding:14px;margin-bottom:14px'><h2 style='color:#f4d03f;margin:0'>SNA SPARSH भुगतान प्रबंधन पोर्टल</h2><p style='color:#aed6f1;margin:4px 0 0'>कार्यालय • Fund Allocation • Component/Sub-Component • Payment Sanction</p></div>",unsafe_allow_html=True)
     if st.button("⬅ मुख्य डैशबोर्ड पर वापस जाएँ",key="back_dashboard_sna_sparsh"):
         st.query_params["page"]="dashboard"; st.rerun()
     username=str(st.session_state.get("logged_username") or "").strip().lower()
     if not username:
         st.error("लॉगिन उपयोगकर्ता उपलब्ध नहीं है।"); return
     path=_store_path(username); data=_load(path)
-    rows=data.get("allocation_rows",[]); payments=data.get("payments",[])
-    office=data.get("office",{})
-    st.info("यह SNA SPARSH का अलग डेटा-स्टोर है। पुराने Master Data, SNA रिकॉर्ड और CNA/NSS रिकॉर्ड में कोई परिवर्तन नहीं किया जाता।")
+    rows=data["allocation_rows"]; payments=data["payments"]; office=data["office"]
+    try:
+        from master_data_service import get_service
+        service=get_service(username)
+        schools=_catalog(_master_rows(service,"School Master Data"),"school")
+        vendors=_catalog(_master_rows(service,"Vendor Master Data"),"vendor")
+        beneficiaries=_catalog(_master_rows(service,"Beneficiary Master Data"),"beneficiary")
+        employees=_catalog(_master_rows(service,"Employee Master Data"),"employee")
+    except Exception as exc:
+        st.error(f"Master Data पढ़ने में समस्या: {exc}"); return
+
     with st.expander("१. कार्यालय एवं वित्तीय वर्ष",expanded=True):
-        a,b,c=st.columns(3)
-        with a: office["name"]=st.text_input("विद्यालय / कार्यालय",office.get("name",""),key="sparsh_office")
-        with b: office["district"]=st.text_input("जिला",office.get("district","जयपुर"),key="sparsh_district")
-        with c: office["financial_year"]=st.selectbox("वित्तीय वर्ष",["2026-27","2027-28","2025-26"],index=0,key="sparsh_fy")
-        data["office"]=office
-        if st.button("कार्यालय विवरण सुरक्षित करें",key="sparsh_save_office"):_save(path,data); st.success("सुरक्षित हो गया।")
-    st.markdown("### २. बजट आवंटन एवं उपलब्ध सीमा")
-    if rows:
-        df=pd.DataFrame(rows)
-        show=df[["level","budget_head","object_head","component","sub_component","total_limit","actual_expenditure","block_amount","available_limit","validity"]].rename(columns={"level":"स्तर","budget_head":"Budget Head","object_head":"Object Head","component":"Component","sub_component":"Sub-component","total_limit":"Total Limit ₹","actual_expenditure":"Actual Expenditure ₹","block_amount":"Block Amount ₹","available_limit":"Available Limit ₹","validity":"Validity"})
-        st.dataframe(show,use_container_width=True,hide_index=True)
+        c1,c2,c3=st.columns([2,2,1])
+        office["name"]=c1.text_input("मुख्य कार्यालय / Head Office का नाम *",office.get("name",""),key="sna_office_name")
+        office["agency_code"]=c2.text_input("Agency Code *",office.get("agency_code","RJJP00020098"),key="sna_agency_code")
+        office["financial_year"]=c3.selectbox("वित्तीय वर्ष",["2026-27","2027-28","2025-26"],index=["2026-27","2027-28","2025-26"].index(office.get("financial_year","2026-27")) if office.get("financial_year") in ["2026-27","2027-28","2025-26"] else 0,key="sna_fy")
+        if st.button("कार्यालय विवरण सुरक्षित करें",key="sna_save_office"):
+            if not office["name"].strip() or not office["agency_code"].strip(): st.error("कार्यालय का नाम और Agency Code अनिवार्य हैं।")
+            else: data["office"]=office; _save(path,data); st.success("कार्यालय विवरण सुरक्षित हुआ।")
 
-    # Allocation editor: edits only this user's SNA SPARSH JSON store.
-    with st.expander("✏️ फंड एलोकेशन राशि संशोधित करें", expanded=False):
+    with st.expander("२. Fund Allocation / बजट आवंटन",expanded=False):
         if rows:
-            alloc_labels = [
-                f"{i+1}. {r.get('component','')} / {r.get('sub_component','')} | BH {r.get('budget_head','')} | वर्तमान ₹{float(r.get('total_limit',0) or 0):,.2f}"
-                for i, r in enumerate(rows)
-            ]
-            edit_idx = st.selectbox("जिस Component की राशि बदलनी है", range(len(rows)),
-                                    format_func=lambda i: alloc_labels[i], key="sparsh_edit_alloc_idx")
-            target = rows[edit_idx]
-            e1, e2, e3 = st.columns(3)
-            with e1:
-                new_total = st.number_input("संशोधित कुल आवंटन राशि (₹)",
-                    min_value=0.0, max_value=100000000.0,
-                    value=float(target.get("total_limit", 0) or 0), step=500.0,
-                    key=f"sparsh_edit_total_{edit_idx}")
-            with e2:
-                new_block = st.number_input("ब्लॉक / आरक्षित राशि (₹)",
-                    min_value=0.0, max_value=100000000.0,
-                    value=float(target.get("block_amount", 0) or 0), step=100.0,
-                    key=f"sparsh_edit_block_{edit_idx}")
-            with e3:
-                st.metric("पहले का वास्तविक व्यय", f"₹{float(target.get('actual_expenditure',0) or 0):,.2f}")
-            spent_now = float(target.get("actual_expenditure", 0) or 0)
-            if new_total < spent_now + new_block:
-                st.error("कुल आवंटन, व्यय और ब्लॉक राशि के योग से कम नहीं हो सकता।")
+            view=[]
+            for r in rows:
+                r["available_limit"]=_balance(r)
+                view.append({"स्तर":r.get("level"),"Budget Head":r.get("budget_head"),"Object Head":r.get("object_head"),"Component":r.get("component"),"Sub-Component":r.get("sub_component"),"कुल आवंटन ₹":_num(r.get("total_limit")),"Blocked ₹":_num(r.get("block_amount")),"Actual Expenditure ₹":_num(r.get("actual_expenditure")),"Available Balance ₹":r["available_limit"]})
+            st.dataframe(pd.DataFrame(view),use_container_width=True,hide_index=True)
+            labels=[f"{i+1}. {r.get('component','')} / {r.get('sub_component','')} | BH {r.get('budget_head','')}" for i,r in enumerate(rows)]
+            idx=st.selectbox("आवंटन रिकॉर्ड चुनें",range(len(rows)),format_func=lambda i:labels[i],key="sna_alloc_edit_idx")
+            target=rows[idx]
+            e1,e2,e3=st.columns(3)
+            total=e1.number_input("संशोधित कुल आवंटन ₹",min_value=0.0,value=_num(target.get("total_limit")),step=500.0,key=f"sna_total_{idx}")
+            blocked=e2.number_input("Blocked / Reserved राशि ₹",min_value=0.0,value=_num(target.get("block_amount")),step=100.0,key=f"sna_block_{idx}")
+            spent=e3.number_input("Actual Expenditure ₹",min_value=0.0,value=_num(target.get("actual_expenditure")),step=100.0,key=f"sna_spent_{idx}")
+            st.metric("संशोधन के बाद उपलब्ध राशि",f"₹ {_balance({'total_limit':total,'block_amount':blocked,'actual_expenditure':spent}):,.2f}")
+            if st.button("चयनित आवंटन संशोधन सुरक्षित करें",key="sna_save_alloc"):
+                old={k:_num(target.get(k)) for k in ("total_limit","block_amount","actual_expenditure")}
+                target.update(total_limit=total,block_amount=blocked,actual_expenditure=spent,available_limit=_balance({"total_limit":total,"block_amount":blocked,"actual_expenditure":spent}))
+                target.setdefault("revision_history",[]).append({"date":datetime.now().isoformat(timespec="seconds"),"old":old,"new":{"total_limit":total,"block_amount":blocked,"actual_expenditure":spent},"operator":username})
+                data["allocation_rows"]=rows; _save(path,data); st.success("Fund Allocation अपडेट हो गया।"); st.rerun()
+        else: st.info("कोई आवंटन रिकॉर्ड उपलब्ध नहीं है।")
+
+    with st.expander("३. SNA Component / Sub-Component Master",expanded=False):
+        cm=data.setdefault("component_master",[])
+        with st.form("sna_component_master_form"):
+            a,b,c=st.columns([1,2,2])
+            level=a.selectbox("विद्यालय स्तर",["SEC","ELE"],format_func=lambda x:"Secondary" if x=="SEC" else "Elementary")
+            component=b.text_input("मुख्य Component")
+            sub=b.text_input("Sub-Component")
+            budget=c.text_input("Budget Head")
+            obj=c.text_input("Object Head",value="12")
+            add=st.form_submit_button("Component / Sub-Component जोड़ें")
+        if add:
+            if not component.strip() or not sub.strip(): st.error("Component और Sub-Component दोनों आवश्यक हैं।")
+            elif any(x.get("level")==level and x.get("component","").casefold()==component.strip().casefold() and x.get("sub_component","").casefold()==sub.strip().casefold() for x in cm): st.warning("यह जोड़ी पहले से मौजूद है।")
             else:
-                if st.button("आवंटन संशोधन सुरक्षित करें", key=f"sparsh_save_alloc_{edit_idx}"):
-                    old_total = float(target.get("total_limit", 0) or 0)
-                    old_block = float(target.get("block_amount", 0) or 0)
-                    target["total_limit"] = round(float(new_total), 2)
-                    target["block_amount"] = round(float(new_block), 2)
-                    target["available_limit"] = round(float(new_total) - spent_now - float(new_block), 2)
-                    history = target.setdefault("revision_history", [])
-                    history.append({
-                        "date": datetime.now().isoformat(timespec="seconds"),
-                        "old_total_limit": old_total, "new_total_limit": float(new_total),
-                        "old_block_amount": old_block, "new_block_amount": float(new_block),
-                        "operator": username
-                    })
-                    data["allocation_rows"] = rows
-                    _save(path, data)
-                    st.success("फंड एलोकेशन संशोधित हो गया। उपलब्ध शेष राशि पुनः गणना कर दी गई है।")
-                    st.rerun()
+                cm.append({"level":level,"component":component.strip(),"sub_component":sub.strip(),"budget_head":budget.strip(),"object_head":obj.strip()}); data["component_master"]=cm; _save(path,data); st.success("SNA Component Master में रिकॉर्ड जुड़ गया।"); st.rerun()
+        if cm:
+            st.dataframe(pd.DataFrame(cm),use_container_width=True,hide_index=True)
+            remove_idx=st.selectbox("हटाने के लिए रिकॉर्ड चुनें",range(len(cm)),format_func=lambda i:f"{cm[i]['component']} / {cm[i]['sub_component']}",key="sna_cm_remove")
+            if st.button("चयनित Component जोड़ी हटाएँ",key="sna_cm_delete"):
+                cm.pop(remove_idx); data["component_master"]=cm; _save(path,data); st.rerun()
+
+    st.markdown("### ४. नया भुगतान दर्ज करें")
+    if not schools: st.warning("School Master Data में विद्यालय नहीं हैं। पहले मौजूदा Master Data में विद्यालय जोड़ें।")
+    if not rows: st.warning("Fund Allocation उपलब्ध नहीं है।")
+    if schools and rows:
+        level=st.radio("विद्यालय स्तर",["SEC","ELE"],horizontal=True,format_func=lambda x:"Secondary" if x=="SEC" else "Elementary",key="sna_school_level")
+        school_opts=[s for s in schools]
+        school_idx=st.selectbox("विद्यालय चुनें *",range(len(school_opts)),format_func=lambda i:school_opts[i]["name"],key="sna_school_select")
+        school=school_opts[school_idx]
+        eligible=[r for r in rows if str(r.get("level","SEC")).upper()==level]
+        if not eligible: st.warning("चयनित स्तर के लिए आवंटन उपलब्ध नहीं है।")
         else:
-            st.info("कोई आवंटन रिकॉर्ड उपलब्ध नहीं है।")
-    if rows:
-        st.markdown("#### Component-wise वित्तीय स्थिति")
-        summary_rows = []
-        for r in rows:
-            total = float(r.get("total_limit", 0) or 0)
-            spent = float(r.get("actual_expenditure", 0) or 0)
-            blocked = float(r.get("block_amount", 0) or 0)
-            balance = max(0.0, total - spent - blocked)
-            r["available_limit"] = balance
-            summary_rows.append({
-                "Component": r.get("component", ""),
-                "Sub-component": r.get("sub_component", ""),
-                "कुल आवंटन ₹": total, "व्यय ₹": spent,
-                "ब्लॉक राशि ₹": blocked, "शेष राशि ₹": balance
-            })
-        st.dataframe(pd.DataFrame(summary_rows), use_container_width=True, hide_index=True)
-
-    with st.expander("आवंटन डेटा CSV से अपडेट करें",expanded=False):
-        st.caption("CSV में level,budget_head,object_head,component,sub_component,total_limit,actual_expenditure,block_amount,available_limit,validity कॉलम रखें। अपडेट केवल SNA SPARSH की अलग फाइल में होगा।")
-        up=st.file_uploader("Allocation CSV",type=["csv"],key="sparsh_alloc_csv")
-        if up is not None:
-            try:
-                imported=pd.read_csv(up).fillna("")
-                required={"level","budget_head","object_head","component","sub_component","total_limit","actual_expenditure","block_amount","available_limit"}
-                if not required.issubset(set(imported.columns)): st.error("CSV में आवश्यक कॉलम नहीं हैं।")
-                elif st.button("CSV आवंटन लागू करें",key="sparsh_apply_csv"):
-                    data["allocation_rows"]=imported.to_dict(orient="records"); _save(path,data); st.success("आवंटन डेटा अपडेट हुआ।"); st.rerun()
-            except Exception as e: st.error(f"CSV पढ़ने में त्रुटि: {e}")
-    st.markdown("### ३. नया भुगतान दर्ज करें")
-    levels=["SEC","ELE"]
-    level=st.radio("विद्यालय स्तर",levels,horizontal=True,format_func=lambda x:"Secondary" if x=="SEC" else "Elementary",key="sparsh_level")
-    eligible=[r for r in rows if str(r.get("level","SEC")).upper()==level]
-    comps=sorted(set(str(r.get("component","")) for r in eligible if r.get("component")))
-    if not comps: st.warning("इस स्तर के लिए Component उपलब्ध नहीं है।")
-    else:
-        comp=st.selectbox("Component",comps,key=f"sparsh_comp_{level}")
-        subrows=[r for r in eligible if r.get("component")==comp]
-        subs=[f"{r.get('sub_component','')} | BH {r.get('budget_head','')} | उपलब्ध ₹{float(r.get('available_limit',0) or 0):,.2f}" for r in subrows]
-        sel=st.selectbox("Sub-component / Budget Head",range(len(subrows)),format_func=lambda i:subs[i],key=f"sparsh_sub_{level}_{comp}")
-        alloc=subrows[sel]
-        available=float(alloc.get("available_limit",0) or 0)
-        st.metric("वर्तमान उपलब्ध सीमा",f"₹ {available:,.2f}")
-        # Read-only lookup from the existing Employee Master; no master records are edited here.
-        employee_rows = []
-        try:
-            from master_data_service import get_service
-            svc = get_service(username)
-            employee_rows = svc.employee_catalog()
-        except Exception as _employee_error:
-            st.warning(f"Employee Master लोड नहीं हो सका: {_employee_error}")
-
-        payee_type = st.radio("भुगतान का प्रकार",
-            ["Vendor को सीधे भुगतान", "Beneficiary को सीधे भुगतान", "Paid by Me"],
-            horizontal=True, key="sparsh_payee_type")
-        selected_employee = {}
-        if payee_type == "Paid by Me":
-            if employee_rows:
-                emp_labels = [
-                    f"{e.get('employee_name','')} | ID: {e.get('employee_id','')} | {e.get('designation','')}"
-                    for e in employee_rows
-                ]
-                emp_idx = st.selectbox("कर्मचारी / शिक्षक चुनें", range(len(employee_rows)),
-                    format_func=lambda i: emp_labels[i], key="sparsh_paid_by_me_employee")
-                selected_employee = employee_rows[emp_idx]
-                with st.container(border=True):
-                    st.write("**Employee Master से प्राप्त विवरण**")
-                    ec1, ec2, ec3 = st.columns(3)
-                    ec1.text_input("कर्मचारी नाम", str(selected_employee.get("employee_name","")), disabled=True)
-                    ec2.text_input("Employee ID", str(selected_employee.get("employee_id","")), disabled=True)
-                    ec3.text_input("पदनाम", str(selected_employee.get("designation","")), disabled=True)
-                    ec4, ec5, ec6 = st.columns(3)
-                    ec4.text_input("बैंक", str(selected_employee.get("bank_name", "") or "उपलब्ध नहीं"), disabled=True, key="sparsh_emp_bank")
-                    ec5.text_input("बैंक शाखा", str(selected_employee.get("bank_branch", "") or "उपलब्ध नहीं"), disabled=True, key="sparsh_emp_branch")
-                    ec6.text_input("खाता संख्या", str(selected_employee.get("account", "") or "उपलब्ध नहीं"), disabled=True, key="sparsh_emp_account")
-                    st.text_input("IFSC कोड", str(selected_employee.get("ifsc", "") or "उपलब्ध नहीं"), disabled=True, key="sparsh_emp_ifsc")
+            components=sorted(set(r.get("component","") for r in eligible if r.get("component")))
+            master_components=sorted(set(x.get("component","") for x in data.get("component_master",[]) if x.get("level")==level and x.get("component")))
+            options=sorted(set(components+master_components))
+            comp=st.selectbox("Component",options,key=f"sna_pay_component_{level}")
+            subrows=[r for r in eligible if r.get("component")==comp]
+            submaster=[x for x in data.get("component_master",[]) if x.get("level")==level and x.get("component")==comp]
+            sublabels=[f"{r.get('sub_component','')} | BH {r.get('budget_head','')} | उपलब्ध ₹{_balance(r):,.2f}" for r in subrows]
+            if subrows:
+                subidx=st.selectbox("Sub-Component",range(len(subrows)),format_func=lambda i:sublabels[i],key=f"sna_pay_sub_{level}_{comp}")
+                allocation=subrows[subidx]
+                st.metric("उपलब्ध बजट",f"₹ {_balance(allocation):,.2f}")
             else:
-                st.error("Employee Master में सक्रिय कर्मचारी रिकॉर्ड नहीं मिले। पहले Master Data में कर्मचारी रिकॉर्ड जाँचें।")
+                allocation={"component":comp,"sub_component":submaster[0].get("sub_component","") if submaster else "","budget_head":submaster[0].get("budget_head","") if submaster else "","object_head":submaster[0].get("object_head","12") if submaster else "12","level":level,"total_limit":0,"actual_expenditure":0,"block_amount":0}
+                if submaster:
+                    subname=st.selectbox("Sub-Component",[x.get("sub_component","") for x in submaster],key=f"sna_new_sub_{level}_{comp}")
+                    allocation["sub_component"]=subname
+                st.info("इस Component के लिए Fund Allocation रिकॉर्ड उपलब्ध नहीं है; भुगतान तभी दर्ज होगा जब आवंटन उपलब्ध हो।")
+            paytype=st.radio("भुगतान का प्रकार",["Vendor को सीधे भुगतान","Vendor Paid by Me","Beneficiary को सीधे भुगतान"],horizontal=True,key="sna_payment_type")
+            payee={}
+            if paytype in ("Vendor को सीधे भुगतान","Vendor Paid by Me"):
+                catalog=vendors
+                if not catalog: st.error("Vendor Master Data में रिकॉर्ड उपलब्ध नहीं हैं।")
+                else:
+                    vi=st.selectbox("Vendor / Firm चुनें",range(len(catalog)),format_func=lambda i:catalog[i]["name"],key="sna_vendor_select")
+                    payee=catalog[vi]
+                    if paytype=="Vendor को सीधे भुगतान": _bank_box("Vendor के बैंक विवरण (Master Data)",payee,"sna_vendor_bank")
+            elif beneficiaries:
+                bi=st.selectbox("Beneficiary चुनें",range(len(beneficiaries)),format_func=lambda i:beneficiaries[i]["name"],key="sna_beneficiary_select")
+                payee=beneficiaries[bi]; _bank_box("Beneficiary के बैंक विवरण (Master Data)",payee,"sna_benef_bank")
+            else: st.error("Beneficiary Master Data में रिकॉर्ड उपलब्ध नहीं हैं।")
+            employee={}
+            if paytype=="Vendor Paid by Me":
+                if employees:
+                    ei=st.selectbox("भुगतान प्राप्त करने वाला कर्मचारी चुनें",range(len(employees)),format_func=lambda i:f"{employees[i]['name']} | {employees[i].get('employee_id','')}",key="sna_employee_select")
+                    employee=employees[ei]; _bank_box("कर्मचारी के बैंक विवरण (Master Data)",employee,"sna_employee_bank")
+                else: st.error("Employee Master Data में कर्मचारी उपलब्ध नहीं हैं।")
+            with st.form("sna_payment_entry_form"):
+                f1,f2,f3=st.columns(3)
+                bill=f1.text_input("बिल / इनवॉइस संख्या *")
+                bill_date=f2.date_input("बिल दिनांक",value=date.today())
+                amount=f3.number_input("बिल राशि ₹",min_value=0.0,step=100.0)
+                g1,g2,g3=st.columns(3)
+                purpose=g1.text_input("कार्य / सामग्री का विवरण")
+                sanction_no=g2.text_input("स्वीकृति आदेश क्रमांक")
+                sanction_date=g3.date_input("स्वीकृति आदेश दिनांक",value=date.today())
+                tds_auto=round(amount*0.02,2) if amount>30000 else 0.0
+                tds=st.number_input("IT TDS ₹ (बिल > ₹30,000 पर 2% प्रस्तावित)",min_value=0.0,value=tds_auto,step=10.0)
+                submitted=st.form_submit_button("भुगतान प्रविष्टि सुरक्षित करें",use_container_width=True)
+            if submitted:
+                avail=_balance(allocation)
+                if not payee: st.error("Vendor / Beneficiary चुनना आवश्यक है।")
+                elif paytype=="Vendor Paid by Me" and not employee: st.error("Paid by Me के लिए कर्मचारी चुनना आवश्यक है।")
+                elif not bill.strip(): st.error("बिल संख्या आवश्यक है।")
+                elif amount<=0: st.error("राशि शून्य से अधिक होनी चाहिए।")
+                elif amount>avail: st.error(f"अपर्याप्त उपलब्ध राशि। उपलब्ध ₹{avail:,.2f} है।")
+                else:
+                    entry={"id":datetime.now().strftime("%Y%m%d%H%M%S%f"),"school":school["name"],"level":level,"budget_head":allocation.get("budget_head",""),"object_head":allocation.get("object_head",""),"component":comp,"sub_component":allocation.get("sub_component",""),"bill":bill.strip(),"bill_date":bill_date.isoformat(),"amount":_num(amount),"tds":_num(tds),"net_payable":round(_num(amount)-_num(tds),2),"vendor":payee["name"],"vendor_bank":payee.get("bank",""),"vendor_branch":payee.get("branch",""),"vendor_account":payee.get("account",""),"vendor_ifsc":payee.get("ifsc",""),"purpose":purpose.strip(),"sanction_no":sanction_no.strip(),"sanction_date":sanction_date.isoformat(),"payment_type":paytype,"employee":employee.get("name","") if employee else "","employee_bank":employee.get("bank","") if employee else "","employee_branch":employee.get("branch","") if employee else "","employee_account":employee.get("account","") if employee else "","employee_ifsc":employee.get("ifsc","") if employee else "","created_at":datetime.now().isoformat(timespec="seconds")}
+                    payments.append(entry)
+                    for r in rows:
+                        if r is allocation:
+                            r["actual_expenditure"]=_num(r.get("actual_expenditure"))+_num(amount); r["available_limit"]=_balance(r); break
+                    data.update(payments=payments,allocation_rows=rows); _save(path,data); st.success("भुगतान प्रविष्टि सुरक्षित हुई।"); st.rerun()
 
-        with st.form("sparsh_payment_form"):
-            x1,x2,x3=st.columns(3)
-            with x1: bill=st.text_input("बिल / वाउचर संख्या")
-            with x2: bill_date=st.date_input("बिल दिनांक",value=date.today())
-            with x3: amount=st.number_input("भुगतान राशि ₹",min_value=0.0,max_value=10000000.0,step=100.0)
-            x4,x5,x6=st.columns(3)
-            with x4: vendor=st.text_input("Vendor / लाभार्थी का नाम")
-            with x5: purpose=st.text_input("भुगतान का विवरण / प्रयोजन")
-            with x6: order_no=st.text_input("स्वीकृति आदेश क्रमांक")
-            submitted=st.form_submit_button("भुगतान प्रविष्टि सुरक्षित करें",use_container_width=True)
-        if submitted:
-            if payee_type == "Paid by Me" and not selected_employee:
-                st.error("Paid by Me के लिए Employee Master से कर्मचारी चुनना आवश्यक है।")
-            elif not bill.strip() or not vendor.strip() or not purpose.strip(): st.error("बिल संख्या, प्राप्तकर्ता और प्रयोजन भरना आवश्यक है।")
-            elif amount<=0: st.error("भुगतान राशि शून्य से अधिक होनी चाहिए।")
-            elif amount>available: st.error(f"अपर्याप्त बजट! उपलब्ध ₹{available:,.2f} है; भुगतान राशि इससे अधिक नहीं हो सकती।")
-            else:
-                entry={"id":datetime.now().strftime("%Y%m%d%H%M%S%f"),"level":level,"budget_head":alloc.get("budget_head"),"object_head":alloc.get("object_head"),"component":comp,"sub_component":alloc.get("sub_component"),"bill":bill.strip(),"bill_date":bill_date.isoformat(),"amount":round(float(amount),2),"vendor":vendor.strip(),"purpose":purpose.strip(),"order_no":order_no.strip(),
-                    "payment_type":payee_type,
-                    "staff_name":selected_employee.get("employee_name","") if payee_type == "Paid by Me" else "",
-                    "staff_employee_id":selected_employee.get("employee_id","") if payee_type == "Paid by Me" else "",
-                    "staff_designation":selected_employee.get("designation","") if payee_type == "Paid by Me" else "",
-                    "staff_bank_name":selected_employee.get("bank_name","") if payee_type == "Paid by Me" else "",
-                    "staff_account":selected_employee.get("account","") if payee_type == "Paid by Me" else "",
-                    "staff_ifsc":selected_employee.get("ifsc","") if payee_type == "Paid by Me" else "",
-                    "created_at":datetime.now().isoformat(timespec="seconds")}
-                payments.append(entry); alloc["actual_expenditure"]=float(alloc.get("actual_expenditure",0) or 0)+float(amount); alloc["available_limit"]=max(0.0,float(alloc.get("total_limit",0) or 0)-float(alloc.get("actual_expenditure",0) or 0)-float(alloc.get("block_amount",0) or 0)); data["payments"]=payments; data["allocation_rows"]=rows; _save(path,data); st.success("भुगतान प्रविष्टि सुरक्षित हुई और उपलब्ध सीमा अपडेट हो गई।"); st.rerun()
-    st.markdown("### ४. दर्ज भुगतान एवं रिपोर्ट")
+    st.markdown("### ५. दर्ज भुगतान / संशोधन / रिपोर्ट")
     if payments:
-        pdfdf=pd.DataFrame(payments)
-        cols=[c for c in ["bill","bill_date","level","budget_head","component","sub_component","vendor","purpose","amount","order_no"] if c in pdfdf.columns]
-        st.dataframe(pdfdf[cols],use_container_width=True,hide_index=True)
-        out=io.BytesIO()
-        with pd.ExcelWriter(out,engine="openpyxl") as writer:
-            pd.DataFrame(payments).to_excel(writer,index=False,sheet_name="SNA SPARSH Payments")
-            pd.DataFrame(rows).to_excel(writer,index=False,sheet_name="Budget Allocation")
-        st.download_button("📊 भुगतान एवं आवंटन Excel डाउनलोड करें",out.getvalue(),file_name="SNA_SPARSHP_Payment_Register.xlsx",mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-    else: st.info("अभी कोई भुगतान प्रविष्टि दर्ज नहीं है।")
-    st.caption("ध्यान दें: इमेज में जिन आवंटन प्रविष्टियों की सीमा 0 दिखाई गई थी, उन्हें 0 ही रखा गया है। वास्तविक अपडेटेड आवंटन CSV से आयात करें।")
+        display=[]
+        for i,pay in enumerate(payments):
+            display.append({"चयन":False,"क्रम":i+1,"विद्यालय":pay.get("school",""),"प्रकार":pay.get("payment_type",""),"Vendor/लाभार्थी":pay.get("vendor",""),"बिल संख्या":pay.get("bill",""),"बिल दिनांक":pay.get("bill_date",""),"राशि ₹":pay.get("amount",0),"स्वीकृति आदेश":pay.get("sanction_no","")})
+        st.dataframe(pd.DataFrame(display).drop(columns=["चयन"]),use_container_width=True,hide_index=True)
+        ids=[p.get("id") for p in payments]
+        edit_id=st.selectbox("संशोधन / हटाने के लिए भुगतान चुनें",ids,format_func=lambda x:next((f"{p.get('school','')} | {p.get('vendor','')} | {p.get('bill','')}" for p in payments if p.get('id')==x),x),key="sna_edit_payment_id")
+        selected=next((p for p in payments if p.get("id")==edit_id),{})
+        with st.expander("चयनित भुगतान का विवरण",expanded=False):
+            st.json(selected)
+            if st.button("चयनित भुगतान हटाएँ",key="sna_delete_payment"):
+                if selected:
+                    payments[:]=[p for p in payments if p.get("id")!=edit_id]
+                    for r in rows:
+                        if r.get("component")==selected.get("component") and r.get("sub_component")==selected.get("sub_component") and r.get("level")==selected.get("level"):
+                            r["actual_expenditure"]=max(0,_num(r.get("actual_expenditure"))-_num(selected.get("amount"))); r["available_limit"]=_balance(r); break
+                    data.update(payments=payments,allocation_rows=rows); _save(path,data); st.success("भुगतान हटाया गया और आवंटन व्यय समायोजित किया गया।"); st.rerun()
+        xbuf=io.BytesIO()
+        with pd.ExcelWriter(xbuf,engine="openpyxl") as writer:
+            pd.DataFrame(payments).to_excel(writer,index=False,sheet_name="Payment Sanction")
+            pd.DataFrame(rows).to_excel(writer,index=False,sheet_name="Fund Allocation")
+            paid=[p for p in payments if p.get("payment_type")=="Vendor Paid by Me"]
+            if paid: pd.DataFrame(paid).to_excel(writer,index=False,sheet_name="Paid by Me Adjustment")
+        st.download_button("Excel भुगतान रिपोर्ट डाउनलोड करें",xbuf.getvalue(),file_name="SNA_SPARSHP_Payment_Report.xlsx",mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+        st.caption("यह समीक्षा संस्करण Excel रिपोर्ट देता है। आधिकारिक PDF-2/3/4 के मूल नमूने से सटीक मिलान अगली समीक्षा में अलग से पूरा किया जाना है।")
+    else:
+        st.info("अभी कोई भुगतान प्रविष्टि दर्ज नहीं है।")
